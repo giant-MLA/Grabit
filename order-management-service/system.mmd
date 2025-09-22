@@ -1,0 +1,67 @@
+graph LR
+    subgraph Clients
+        A[Buyer Client] -->|POST /api/orders| B[API Gateway]
+        C[Seller Client] -->|PUT /api/orders/:id/delivery| B
+    end
+
+    subgraph Order Management [Order Mgmt<br>Java, Spring Boot]
+        B -->|REST| D[OrderController]
+        D --> E[OrderService]
+        E -->|JPA| F[(PostgreSQL)]
+        E -->|Cache| G[(Redis)]
+        E -->|Events| H[(Kafka)]
+        E -->|Tracing| I[(Zipkin)]
+        E -->|Users| J[UserRepo]
+        J -->|JPA| F
+    end
+
+    subgraph Payment Gateway [Payment Gateway<br>Go, Gin]
+        H -->|OrderEvent| K[PaymentService]
+        K -->|GORM| F
+        K -->|Events| L[(Kafka)]
+    end
+
+    subgraph QR Code [QR Code<br>Python, FastAPI]
+        H -->|OrderEvent| M[QrService]
+        M -->|Cache| G
+        M -->|Validate| E
+        M -->|Events| N[(Kafka)]
+    end
+
+    subgraph Notification [Notification<br>Go, Gin]
+        H -->|OrderEvent| O[NotificationService]
+        O -->|GORM| F
+        O -->|DMs| P[WhatsApp API]
+        O -->|Fallback| Q[SMS/Email]
+    end
+
+    subgraph Chat Integration [Chat Integration<br>Python, FastAPI]
+        H -->|OrderEvent| R[ChatService]
+        R -->|WebSocket| A
+        R -->|WebSocket| C
+        R -->|DMs| P
+        R -->|DMs| S[Telegram API]
+        R -->|History| F
+    end
+
+    subgraph External Systems
+        P -->|DMs| A
+        P -->|DMs| C
+        S -->|DMs| A
+        S -->|DMs| C
+    end
+
+    subgraph Observability
+        D -->|Tracing| I
+        K -->|Tracing| I
+        M -->|Tracing| I
+        O -->|Tracing| I
+        R -->|Tracing| I
+    end
+
+    F -->|Tables: users, orders,<br>qr_codes, notifications| E
+    F -->|Schema| K
+    F -->|Schema| O
+    F -->|Schema| R
+    G -->|Cache| M
+    G -->|Cache| E

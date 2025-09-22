@@ -1,0 +1,528 @@
+package com.paymentplatform.service;
+
+import com.paymentplatform.domain.event.OrderEvent;
+import com.paymentplatform.domain.model.*;
+import com.paymentplatform.dto.CreateOrderRequest;
+import com.paymentplatform.dto.UpdateDeliveryDetailsRequest;
+import com.paymentplatform.dto.OrderResponse;
+import com.paymentplatform.dto.PaginatedResponse;
+import com.paymentplatform.repository.*;
+import com.paymentplatform.domain.exception.OrderNotFoundException;
+import com.paymentplatform.domain.exception.InvalidOrderStateException;
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.client.j2se.MatrixToImageWriter;
+import com.google.zxing.common.BitMatrix;
+import com.google.zxing.qrcode.QRCodeWriter;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.annotation.NewSpan;
+import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.validation.annotation.Validated;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+
+import java.io.ByteArrayOutputStream;
+import java.time.ZonedDateTime;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+
+@Service
+@Validated
+public class OrderService {
+
+    private final OrderRepository orderRepository;
+    private final OrderStateMachine stateMachine;
+    private final EventPublisher eventPublisher;
+    private final PaymentTransactionRepository paymentTransactionRepository;
+    private final QrCodeRepository qrCodeRepository;
+    private final OrderNotificationRepository orderNotificationRepository;
+    private final OrderEventRepository orderEventRepository;
+    private final OrderStatusHistoryRepository orderStatusHistoryRepository;
+    private final UserRepository userRepository;
+    private final RedisTemplate<String, Object> redisTemplate;
+    private final Tracer tracer;
+    private static final Logger logger = LoggerFactory.getLogger(OrderService.class);
+
+    public OrderService(OrderRepository orderRepository, OrderStateMachine stateMachine, EventPublisher eventPublisher,
+                        PaymentTransactionRepository paymentTransactionRepository, QrCodeRepository qrCodeRepository,
+                        OrderNotificationRepository orderNotificationRepository, OrderEventRepository orderEventRepository,
+                        OrderStatusHistoryRepository orderStatusHistoryRepository, UserRepository userRepository,
+                        RedisTemplate<String, Object> redisTemplate, Tracer tracer) {
+        this.orderRepository = orderRepository;
+        this.stateMachine = stateMachine;
+        this.eventPublisher = eventPublisher;
+        this.paymentTransactionRepository = paymentTransactionRepository;
+        this.qrCodeRepository = qrCodeRepository;
+        this.orderNotificationRepository = orderNotificationRepository;
+        this.orderEventRepository = orderEventRepository;
+        this.orderStatusHistoryRepository = orderStatusHistoryRepository;
+        this.userRepository = userRepository;
+        this.redisTemplate = redisTemplate;
+        this.tracer = tracer;
+    }
+
+    @Transactional
+    @PreAuthorize("hasRole('BUYER') and authentication.principal == #request.buyerId")
+    @NewSpan("create-order")
+    public OrderResponse createOrder(@Valid CreateOrderRequest request) {
+        // Validate buyer and seller existence and roles
+        Users buyer = userRepository.findById(request.getBuyerId())
+                .orElseThrow(() -> new IllegalArgumentException("Buyer not found: " + request.getBuyerId()));
+        if (!buyer.getRoles().contains(Users.Role.BUYER)) {
+            throw new IllegalArgumentException("User is not a BUYER: " + request.getBuyerId());
+        }
+        Users seller = userRepository.findById(request.getSellerId())
+                .orElseThrow(() -> new IllegalArgumentException("Seller not found: " + request.getSellerId()));
+        if (!seller.getRoles().contains(Users.Role.SELLER)) {
+            throw new IllegalArgumentException("User is not a SELLER: " + request.getSellerId());
+        }
+
+        Order order = new Order();
+        order.setOrderId(UUID.randomUUID().toString());
+        order.setBuyerId(request.getBuyerId());
+        order.setSellerId(request.getSellerId());
+        order.setPlatformId(request.getPlatformId());
+        order.setAmount(request.getAmount());
+        order.setTransactionFee(request.getTransactionFee());
+        order.setCurrencyCode(request.getCurrencyCode());
+        order.setStatus(OrderStatus.CREATED);
+        order.setPaymentStatus(PaymentStatus.PENDING);
+
+        order = orderRepository.save(order);
+
+        PaymentTransaction reserveTx = new PaymentTransaction();
+        reserveTx.setTransactionId(UUID.randomUUID().toString());
+        reserveTx.setOrderId(order.getOrderId());
+        reserveTx.setTransactionType("RESERVE");
+        reserveTx.setAmount(order.getAmount().add(order.getTransactionFee()));
+        reserveTx.setCurrencyCode(order.getCurrencyCode());
+        reserveTx.setStatus("PENDING");
+        paymentTransactionRepository.save(reserveTx);
+
+        order.setTransactionId(reserveTx.getTransactionId());
+        stateMachine.transition(order, OrderStatus.PAYMENT_RESERVED);
+        order.setPaymentStatus(PaymentStatus.RESERVED);
+        order = orderRepository.save(order);
+
+        DBOrderEvent dbEvent = new DBOrderEvent();
+        dbEvent.setOrderId(order.getOrderId());
+        dbEvent.setEventType("PAYMENT_RESERVED");
+        dbEvent.setEventData("{\"amount\": " + order.getAmount() + ", \"status\": \"PAYMENT_RESERVED\"}");
+        dbEvent.setAggregateVersion(order.getVersion());
+        dbEvent.setCorrelationId(UUID.randomUUID().toString());
+        orderEventRepository.save(dbEvent);
+
+        eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
+                order.getAmount(), order.getTransactionFee(), OrderStatus.PAYMENT_RESERVED));
+
+        OrderNotification sellerNotif = new OrderNotification();
+        sellerNotif.setOrderId(order.getOrderId());
+        sellerNotif.setNotificationType("ORDER_CREATED");
+        sellerNotif.setRecipientType("SELLER");
+        sellerNotif.setRecipientId(order.getSellerId());
+        sellerNotif.setChannel("WHATSAPP");
+        sellerNotif.setMessage("New order received: " + order.getOrderId());
+        orderNotificationRepository.save(sellerNotif);
+
+        return mapToOrderResponse(order);
+    }
+
+    @Transactional
+    @PreAuthorize("hasRole('SELLER') and authentication.principal == #orderId.sellerId")
+    @NewSpan("update-delivery-details")
+    public OrderResponse updateDeliveryDetails(String orderId, @Valid UpdateDeliveryDetailsRequest request) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new OrderNotFoundException("Order not found: " + orderId));
+        Order finalOrder = order;
+        Users seller = userRepository.findById(order.getSellerId())
+                .orElseThrow(() -> new IllegalArgumentException("Seller not found: " + finalOrder.getSellerId()));
+        if (!seller.getRoles().contains(Users.Role.SELLER)) {
+            throw new IllegalArgumentException("User is not a SELLER: " + order.getSellerId());
+        }
+        if (!stateMachine.isValidTransition(order, OrderStatus.AWAITING_BUYER_CONFIRMATION)) {
+            throw new InvalidOrderStateException("Invalid state: " + order.getStatus());
+        }
+
+        order.setDeliveryAddress(request.getDeliveryAddress());
+        order.setDeliveryCity(request.getDeliveryCity());
+        order.setDeliveryState(request.getDeliveryState());
+        order.setDeliveryPostalCode(request.getDeliveryPostalCode());
+        order.setDeliveryCountry(request.getDeliveryCountry());
+        order.setContactInfo(request.getContactInfo());
+        order.setContactPhone(request.getContactPhone());
+        order.setContactEmail(request.getContactEmail());
+        order.setDeliveryWindowStart(request.getDeliveryWindowStart());
+        order.setDeliveryWindowEnd(request.getDeliveryWindowEnd());
+        order.setDeliveryCost(request.getDeliveryCost());
+        order.setDeliveryInstructions(request.getDeliveryInstructions());
+        order.setDeliveryMethod(request.getDeliveryMethod());
+        stateMachine.transition(order, OrderStatus.AWAITING_BUYER_CONFIRMATION);
+        order = orderRepository.save(order);
+
+        DBOrderEvent dbEvent = new DBOrderEvent();
+        dbEvent.setOrderId(order.getOrderId());
+        dbEvent.setEventType("AWAITING_BUYER_CONFIRMATION");
+        dbEvent.setEventData("{\"delivery_cost\": " + order.getDeliveryCost() + "}");
+        dbEvent.setAggregateVersion(order.getVersion());
+        dbEvent.setCorrelationId(UUID.randomUUID().toString());
+        orderEventRepository.save(dbEvent);
+
+        eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
+                order.getAmount(), order.getTransactionFee(), OrderStatus.AWAITING_BUYER_CONFIRMATION));
+
+        OrderNotification buyerNotif = new OrderNotification();
+        buyerNotif.setOrderId(order.getOrderId());
+        buyerNotif.setNotificationType("DELIVERY_DETAILS_UPDATED");
+        buyerNotif.setRecipientType("BUYER");
+        buyerNotif.setRecipientId(order.getBuyerId());
+        buyerNotif.setChannel("WHATSAPP");
+        buyerNotif.setMessage("Delivery details updated for order: " + order.getOrderId());
+        orderNotificationRepository.save(buyerNotif);
+
+        return mapToOrderResponse(order);
+    }
+
+    @Transactional
+    @PreAuthorize("hasRole('BUYER') and authentication.principal == #orderId.buyerId")
+    @NewSpan("confirm-order")
+    public OrderResponse confirmOrder(String orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new OrderNotFoundException("Order not found: " + orderId));
+        Order finalOrder = order;
+        Users buyer = userRepository.findById(order.getBuyerId())
+                .orElseThrow(() -> new IllegalArgumentException("Buyer not found: " + finalOrder.getBuyerId()));
+        if (!buyer.getRoles().contains(Users.Role.BUYER)) {
+            throw new IllegalArgumentException("User is not a BUYER: " + order.getBuyerId());
+        }
+        if (!stateMachine.isValidTransition(order, OrderStatus.CONFIRMED)) {
+            throw new InvalidOrderStateException("Invalid state: " + order.getStatus());
+        }
+
+        stateMachine.transition(order, OrderStatus.CONFIRMED);
+        order.setConfirmedAt(ZonedDateTime.now());
+        order = orderRepository.save(order);
+
+        String qrData = UUID.randomUUID().toString();
+        QrCode qrCode = new QrCode();
+        qrCode.setOrderId(order.getOrderId());
+        qrCode.setQrCodeData(qrData);
+        qrCode.setExpiresAt(ZonedDateTime.now().plusDays(7));
+
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            QRCodeWriter qrCodeWriter = new QRCodeWriter();
+            BitMatrix bitMatrix = qrCodeWriter.encode(qrData, BarcodeFormat.QR_CODE, 200, 200);
+            MatrixToImageWriter.writeToStream(bitMatrix, "PNG", baos);
+            qrCode.setQrCodeImage(baos.toByteArray());
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to generate QR code image", e);
+        }
+
+        qrCodeRepository.save(qrCode);
+
+        redisTemplate.opsForValue().set("qr:" + order.getOrderId(), qrData, 7, TimeUnit.DAYS);
+
+        order.setQrCodeData(qrData);
+        order.setQrCodeGeneratedAt(ZonedDateTime.now());
+        order.setQrCodeExpiresAt(qrCode.getExpiresAt());
+        stateMachine.transition(order, OrderStatus.QR_GENERATED);
+        order = orderRepository.save(order);
+
+        DBOrderEvent dbEvent = new DBOrderEvent();
+        dbEvent.setOrderId(order.getOrderId());
+        dbEvent.setEventType("QR_GENERATED");
+        dbEvent.setEventData("{\"qr_code_data\": \"" + qrData + "\"}");
+        dbEvent.setAggregateVersion(order.getVersion());
+        dbEvent.setCorrelationId(UUID.randomUUID().toString());
+        orderEventRepository.save(dbEvent);
+
+        eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
+                order.getAmount(), order.getTransactionFee(), OrderStatus.QR_GENERATED));
+
+        OrderNotification sellerNotif = new OrderNotification();
+        sellerNotif.setOrderId(order.getOrderId());
+        sellerNotif.setNotificationType("ORDER_CONFIRMED");
+        sellerNotif.setRecipientType("SELLER");
+        sellerNotif.setRecipientId(order.getSellerId());
+        sellerNotif.setChannel("WHATSAPP");
+        sellerNotif.setMessage("Order confirmed, QR code generated: " + order.getOrderId());
+        orderNotificationRepository.save(sellerNotif);
+
+        return mapToOrderResponse(order);
+    }
+
+    @Transactional
+    @PreAuthorize("hasRole('BUYER') and authentication.principal == #orderId.buyerId")
+    @NewSpan("complete-order")
+    public OrderResponse completeOrder(String orderId, String qrCodeData) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new OrderNotFoundException("Order not found: " + orderId));
+        Order finalOrder = order;
+        Users buyer = userRepository.findById(order.getBuyerId())
+                .orElseThrow(() -> new IllegalArgumentException("Buyer not found: " + finalOrder.getBuyerId()));
+        if (!buyer.getRoles().contains(Users.Role.BUYER)) {
+            throw new IllegalArgumentException("User is not a BUYER: " + order.getBuyerId());
+        }
+        if (!stateMachine.isValidTransition(order, OrderStatus.DELIVERED)) {
+            throw new InvalidOrderStateException("Invalid state: " + order.getStatus());
+        }
+
+        String cachedQrData = (String) redisTemplate.opsForValue().get("qr:" + orderId);
+        if (cachedQrData != null && !cachedQrData.equals(qrCodeData)) {
+            throw new IllegalArgumentException("Invalid QR code data (cached)");
+        }
+
+        QrCode qrCode = qrCodeRepository.findByOrderId(orderId);
+        if (qrCode == null || !qrCode.getQrCodeData().equals(qrCodeData) || !qrCode.getActive()) {
+            throw new IllegalArgumentException("Invalid or expired QR code");
+        }
+
+        qrCode.setScannedAt(ZonedDateTime.now());
+        qrCode.setScannedBy(order.getBuyerId());
+        qrCode.setActive(false);
+        qrCode.setScanCount(qrCode.getScanCount() + 1);
+        qrCodeRepository.save(qrCode);
+
+        redisTemplate.delete("qr:" + orderId);
+
+        PaymentTransaction releaseTx = new PaymentTransaction();
+        releaseTx.setTransactionId(UUID.randomUUID().toString());
+        releaseTx.setOrderId(order.getOrderId());
+        releaseTx.setTransactionType("RELEASE");
+        releaseTx.setAmount(order.getAmount());
+        releaseTx.setCurrencyCode(order.getCurrencyCode());
+        releaseTx.setStatus("PENDING");
+        paymentTransactionRepository.save(releaseTx);
+
+        order.setPaymentStatus(PaymentStatus.RELEASED);
+        order.setEscrowReleasedAt(ZonedDateTime.now());
+        stateMachine.transition(order, OrderStatus.DELIVERED);
+        order.setDeliveredAt(ZonedDateTime.now());
+        order = orderRepository.save(order);
+
+        DBOrderEvent dbEvent = new DBOrderEvent();
+        dbEvent.setOrderId(order.getOrderId());
+        dbEvent.setEventType("DELIVERED");
+        dbEvent.setEventData("{\"payment_status\": \"RELEASED\"}");
+        dbEvent.setAggregateVersion(order.getVersion());
+        dbEvent.setCorrelationId(UUID.randomUUID().toString());
+        orderEventRepository.save(dbEvent);
+
+        eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
+                order.getAmount(), order.getTransactionFee(), OrderStatus.DELIVERED));
+
+        OrderNotification sellerNotif = new OrderNotification();
+        sellerNotif.setOrderId(order.getOrderId());
+        sellerNotif.setNotificationType("ORDER_DELIVERED");
+        sellerNotif.setRecipientType("SELLER");
+        sellerNotif.setRecipientId(order.getSellerId());
+        sellerNotif.setChannel("WHATSAPP");
+        sellerNotif.setMessage("Order delivered and payment released: " + order.getOrderId());
+        orderNotificationRepository.save(sellerNotif);
+
+        return mapToOrderResponse(order);
+    }
+
+    @Transactional
+    @PreAuthorize("hasRole('BUYER') and authentication.principal == #orderId.buyerId")
+    @NewSpan("cancel-order")
+    public OrderResponse cancelOrder(String orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new OrderNotFoundException("Order not found: " + orderId));
+        Order finalOrder = order;
+        Users buyer = userRepository.findById(order.getBuyerId())
+                .orElseThrow(() -> new IllegalArgumentException("Buyer not found: " + finalOrder.getBuyerId()));
+        if (!buyer.getRoles().contains(Users.Role.BUYER)) {
+            throw new IllegalArgumentException("User is not a BUYER: " + order.getBuyerId());
+        }
+        if (!stateMachine.isValidTransition(order, OrderStatus.CANCELLED)) {
+            throw new InvalidOrderStateException("Cannot cancel order in state: " + order.getStatus());
+        }
+
+        PaymentTransaction cancelTx = new PaymentTransaction();
+        cancelTx.setTransactionId(UUID.randomUUID().toString());
+        cancelTx.setOrderId(order.getOrderId());
+        cancelTx.setTransactionType("CANCEL");
+        cancelTx.setAmount(order.getAmount().add(order.getTransactionFee()));
+        cancelTx.setCurrencyCode(order.getCurrencyCode());
+        cancelTx.setStatus("PENDING");
+        paymentTransactionRepository.save(cancelTx);
+
+        stateMachine.transition(order, OrderStatus.CANCELLED);
+        order.setPaymentStatus(PaymentStatus.CANCELLED);
+        order.setCancelledAt(ZonedDateTime.now());
+        order = orderRepository.save(order);
+
+        DBOrderEvent dbEvent = new DBOrderEvent();
+        dbEvent.setOrderId(order.getOrderId());
+        dbEvent.setEventType("CANCELLED");
+        dbEvent.setEventData("{\"reason\": \"Cancelled by user\"}");
+        dbEvent.setAggregateVersion(order.getVersion());
+        dbEvent.setCorrelationId(UUID.randomUUID().toString());
+        orderEventRepository.save(dbEvent);
+
+        eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
+                order.getAmount(), order.getTransactionFee(), OrderStatus.CANCELLED));
+
+        OrderNotification sellerNotif = new OrderNotification();
+        sellerNotif.setOrderId(order.getOrderId());
+        sellerNotif.setNotificationType("ORDER_CANCELLED");
+        sellerNotif.setRecipientType("SELLER");
+        sellerNotif.setRecipientId(order.getSellerId());
+        sellerNotif.setChannel("WHATSAPP");
+        sellerNotif.setMessage("Order cancelled: " + order.getOrderId());
+        orderNotificationRepository.save(sellerNotif);
+
+        OrderNotification buyerNotif = new OrderNotification();
+        buyerNotif.setOrderId(order.getOrderId());
+        buyerNotif.setNotificationType("ORDER_CANCELLED");
+        buyerNotif.setRecipientType("BUYER");
+        buyerNotif.setRecipientId(order.getBuyerId());
+        buyerNotif.setChannel("WHATSAPP");
+        buyerNotif.setMessage("Your order has been cancelled: " + order.getOrderId());
+        orderNotificationRepository.save(buyerNotif);
+
+        return mapToOrderResponse(order);
+    }
+
+    @Transactional
+    @PreAuthorize("hasRole('ADMIN') or (hasRole('SELLER') and authentication.principal == #orderId.sellerId)")
+    @NewSpan("refund-order")
+    public OrderResponse refundOrder(String orderId, @jakarta.validation.constraints.NotBlank String refundReason) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new OrderNotFoundException("Order not found: " + orderId));
+        Order finalOrder = order;
+        Users user = userRepository.findById(order.getSellerId())
+                .orElseThrow(() -> new IllegalArgumentException("User not found: " + finalOrder.getSellerId()));
+        if (!user.getRoles().contains(Users.Role.SELLER) && !user.getRoles().contains(Users.Role.ADMIN)) {
+            throw new IllegalArgumentException("User is not a SELLER or ADMIN: " + order.getSellerId());
+        }
+        if (!stateMachine.isValidTransition(order, OrderStatus.REFUNDED)) {
+            throw new InvalidOrderStateException("Cannot refund order in state: " + order.getStatus());
+        }
+
+        PaymentTransaction refundTx = new PaymentTransaction();
+        refundTx.setTransactionId(UUID.randomUUID().toString());
+        refundTx.setOrderId(order.getOrderId());
+        refundTx.setTransactionType("REFUND");
+        refundTx.setAmount(order.getAmount().add(order.getTransactionFee()));
+        refundTx.setCurrencyCode(order.getCurrencyCode());
+        refundTx.setStatus("PENDING");
+        paymentTransactionRepository.save(refundTx);
+
+        stateMachine.transition(order, OrderStatus.REFUNDED);
+        order.setPaymentStatus(PaymentStatus.REFUNDED);
+        order.setRefundId(refundTx.getTransactionId());
+        order.setRefundAmount(refundTx.getAmount());
+        order.setRefundReason(refundReason);
+        order = orderRepository.save(order);
+
+        DBOrderEvent dbEvent = new DBOrderEvent();
+        dbEvent.setOrderId(order.getOrderId());
+        dbEvent.setEventType("REFUNDED");
+        dbEvent.setEventData("{\"reason\": \"" + refundReason + "\"}");
+        dbEvent.setAggregateVersion(order.getVersion());
+        dbEvent.setCorrelationId(UUID.randomUUID().toString());
+        orderEventRepository.save(dbEvent);
+
+        eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
+                order.getAmount(), order.getTransactionFee(), OrderStatus.REFUNDED));
+
+        OrderNotification buyerNotif = new OrderNotification();
+        buyerNotif.setOrderId(order.getOrderId());
+        buyerNotif.setNotificationType("ORDER_REFUNDED");
+        buyerNotif.setRecipientType("BUYER");
+        buyerNotif.setRecipientId(order.getBuyerId());
+        buyerNotif.setChannel("WHATSAPP");
+        buyerNotif.setMessage("Order refunded: " + order.getOrderId() + ". Reason: " + refundReason);
+        orderNotificationRepository.save(buyerNotif);
+
+        return mapToOrderResponse(order);
+    }
+
+    @Transactional(readOnly = true)
+    @PreAuthorize("hasRole('BUYER') or hasRole('SELLER')")
+    @NewSpan("get-order")
+    public OrderResponse getOrder(String orderId) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new OrderNotFoundException("Order not found: " + orderId));
+        return mapToOrderResponse(order);
+    }
+
+    @Transactional(readOnly = true)
+    @PreAuthorize("hasRole('BUYER') or hasRole('SELLER')")
+    @NewSpan("list-orders")
+    public PaginatedResponse<OrderResponse> listOrders(@jakarta.validation.constraints.NotBlank String userId,
+                                                       @jakarta.validation.constraints.Min(0) int page,
+                                                       @jakarta.validation.constraints.Min(1) int size) {
+        Users user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("User not found: " + userId));
+        if (!user.getRoles().contains(Users.Role.BUYER) && !user.getRoles().contains(Users.Role.SELLER)) {
+            throw new IllegalArgumentException("User is not a BUYER or SELLER: " + userId);
+        }
+        Pageable pageable = PageRequest.of(page, size);
+        Page<Order> orders = orderRepository.findByBuyerIdOrSellerId(userId, userId, pageable);
+        List<OrderResponse> content = orders.getContent().stream()
+                .map(this::mapToOrderResponse)
+                .collect(Collectors.toList());
+        return new PaginatedResponse<>(
+                content,
+                orders.getNumber(),
+                orders.getSize(),
+                orders.getTotalPages(),
+                orders.getTotalElements()
+        );
+    }
+
+    @Scheduled(cron = "0 0 0 * * ?")
+    @Transactional
+    @NewSpan("expire-qr-codes")
+    public void expireQrCodes() {
+        int count = qrCodeRepository.expireQrCodes(ZonedDateTime.now());
+        logger.info("Expired {} QR codes", count);
+    }
+
+    private OrderResponse mapToOrderResponse(Order order) {
+        return new OrderResponse(
+                order.getOrderId(),
+                order.getBuyerId(),
+                order.getSellerId(),
+                order.getPlatformId(),
+                order.getAmount(),
+                order.getTransactionFee(),
+                order.getStatus(),
+                order.getPaymentStatus(),
+                new DeliveryDetails(
+                        order.getDeliveryAddress(),
+                        order.getDeliveryCity(),
+                        order.getDeliveryState(),
+                        order.getDeliveryPostalCode(),
+                        order.getDeliveryCountry(),
+                        order.getContactInfo(),
+                        order.getContactPhone(),
+                        order.getContactEmail(),
+                        order.getDeliveryWindowStart(),
+                        order.getDeliveryWindowEnd(),
+                        order.getDeliveryCost(),
+                        order.getDeliveryInstructions(),
+                        order.getDeliveryMethod()
+                ),
+                order.getQrCodeData(),
+                order.getCreatedAt(),
+                order.getUpdatedAt(),
+                order.getConfirmedAt(),
+                order.getDeliveredAt(),
+                order.getCancelledAt()
+        );
+    }
+}
