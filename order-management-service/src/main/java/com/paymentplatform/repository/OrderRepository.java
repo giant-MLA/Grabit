@@ -18,7 +18,7 @@ import java.util.Optional;
 public interface OrderRepository extends JpaRepository<Order, String> {
     
     // Find orders by buyer
-    Page<Order> findByBuyerIdOrderByCreatedAtDesc(String buyerId, Pageable pageable);
+    Page<Order> findByBuyerId(String buyerId, Pageable pageable);
     
     // Find orders by seller
     Page<Order> findBySellerIdOrderByCreatedAtDesc(String sellerId, Pageable pageable);

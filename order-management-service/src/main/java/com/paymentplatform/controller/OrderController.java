@@ -6,6 +6,7 @@ import com.paymentplatform.dto.*;
 
 import java.util.List;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -21,6 +22,7 @@ public class OrderController {
     }
 
     @PostMapping
+    @PreAuthorize("permitAll")
     public ResponseEntity<ApiResponse<OrderResponse>> createOrder(@RequestBody CreateOrderRequest request) {
         OrderResponse orderResponse = orderService.createOrder(request);
         ApiResponse<OrderResponse> apiResponse = ApiResponse.success("Order created successfully", orderResponse);
@@ -64,11 +66,11 @@ public class OrderController {
     }
 
    @GetMapping
-    public ResponseEntity<ApiResponse<PaginatedResponse<OrderResponse>>> listOrders(
-            @RequestParam String userId,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int size) {
-       PaginatedResponse<OrderResponse> orders = orderService.listOrders(userId, page, size);
-        return ResponseEntity.ok(ApiResponse.success("Orders retrieved successfully", orders));
-    }
+public PaginatedResponse<OrderResponse> listOrders(
+    @RequestParam String userId,
+    @RequestParam(defaultValue = "0") int page,
+    @RequestParam(defaultValue = "10") int size) {
+    return orderService.listOrders(userId, page, size);
+}
+  
 }

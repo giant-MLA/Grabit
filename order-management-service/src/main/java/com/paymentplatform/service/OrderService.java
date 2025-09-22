@@ -52,7 +52,6 @@ public class OrderService {
     private final RedisTemplate<String, Object> redisTemplate;
     private final Tracer tracer;
     private static final Logger logger = LoggerFactory.getLogger(OrderService.class);
-
     public OrderService(OrderRepository orderRepository, OrderStateMachine stateMachine, EventPublisher eventPublisher,
                         PaymentTransactionRepository paymentTransactionRepository, QrCodeRepository qrCodeRepository,
                         OrderNotificationRepository orderNotificationRepository, OrderEventRepository orderEventRepository,
@@ -114,6 +113,10 @@ public class OrderService {
         order.setPaymentStatus(PaymentStatus.RESERVED);
         order = orderRepository.save(order);
 
+          eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
+                order.getAmount(), order.getTransactionFee(), OrderStatus.PAYMENT_RESERVED));
+
+
         DBOrderEvent dbEvent = new DBOrderEvent();
         dbEvent.setOrderId(order.getOrderId());
         dbEvent.setEventType("PAYMENT_RESERVED");
@@ -122,8 +125,6 @@ public class OrderService {
         dbEvent.setCorrelationId(UUID.randomUUID().toString());
         orderEventRepository.save(dbEvent);
 
-        eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
-                order.getAmount(), order.getTransactionFee(), OrderStatus.PAYMENT_RESERVED));
 
         OrderNotification sellerNotif = new OrderNotification();
         sellerNotif.setOrderId(order.getOrderId());
@@ -143,15 +144,18 @@ public class OrderService {
     public OrderResponse updateDeliveryDetails(String orderId, @Valid UpdateDeliveryDetailsRequest request) {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new OrderNotFoundException("Order not found: " + orderId));
+
+                if (!OrderStatus.PAYMENT_RESERVED.equals(order.getStatus())) {
+            throw new InvalidOrderStateException("Order must be in PAYMENT_RESERVED state, got: " + order.getStatus());
+        }
         Order finalOrder = order;
         Users seller = userRepository.findById(order.getSellerId())
                 .orElseThrow(() -> new IllegalArgumentException("Seller not found: " + finalOrder.getSellerId()));
         if (!seller.getRoles().contains(Users.Role.SELLER)) {
             throw new IllegalArgumentException("User is not a SELLER: " + order.getSellerId());
         }
-        if (!stateMachine.isValidTransition(order, OrderStatus.AWAITING_BUYER_CONFIRMATION)) {
-            throw new InvalidOrderStateException("Invalid state: " + order.getStatus());
-        }
+        
+        
 
         order.setDeliveryAddress(request.getDeliveryAddress());
         order.setDeliveryCity(request.getDeliveryCity());
@@ -168,6 +172,7 @@ public class OrderService {
         order.setDeliveryMethod(request.getDeliveryMethod());
         stateMachine.transition(order, OrderStatus.AWAITING_BUYER_CONFIRMATION);
         order = orderRepository.save(order);
+
 
         DBOrderEvent dbEvent = new DBOrderEvent();
         dbEvent.setOrderId(order.getOrderId());
@@ -459,31 +464,15 @@ public class OrderService {
         return mapToOrderResponse(order);
     }
 
-    @Transactional(readOnly = true)
-    @PreAuthorize("hasRole('BUYER') or hasRole('SELLER')")
-    @NewSpan("list-orders")
-    public PaginatedResponse<OrderResponse> listOrders(@jakarta.validation.constraints.NotBlank String userId,
-                                                       @jakarta.validation.constraints.Min(0) int page,
-                                                       @jakarta.validation.constraints.Min(1) int size) {
-        Users user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalArgumentException("User not found: " + userId));
-        if (!user.getRoles().contains(Users.Role.BUYER) && !user.getRoles().contains(Users.Role.SELLER)) {
-            throw new IllegalArgumentException("User is not a BUYER or SELLER: " + userId);
-        }
+    public PaginatedResponse<OrderResponse> listOrders(String userId, int page, int size) {
         Pageable pageable = PageRequest.of(page, size);
-        Page<Order> orders = orderRepository.findByBuyerIdOrSellerId(userId, userId, pageable);
-        List<OrderResponse> content = orders.getContent().stream()
+        Page<Order> orderPage = orderRepository.findByBuyerId(userId, pageable);
+        List<OrderResponse> orders = orderPage.getContent().stream()
                 .map(this::mapToOrderResponse)
                 .collect(Collectors.toList());
-        return new PaginatedResponse<>(
-                content,
-                orders.getNumber(),
-                orders.getSize(),
-                orders.getTotalPages(),
-                orders.getTotalElements()
-        );
+        return new PaginatedResponse<>(orders, page,size,orderPage.getTotalPages(), orderPage.getTotalElements());
     }
-
+   
     @Scheduled(cron = "0 0 0 * * ?")
     @Transactional
     @NewSpan("expire-qr-codes")
