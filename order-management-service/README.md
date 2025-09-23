@@ -231,7 +231,7 @@ The service can be deployed in multiple environments:
 
 3. **Docker deployment**:
    ```bash
-   docker build -t order-management-service .
+   docker build -t order-management-service -f Dockerfile.order-management .
    docker run -p 8085:8085 order-management-service
    ```
 

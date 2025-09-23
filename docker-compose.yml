@@ -1,0 +1,159 @@
+version: '3.8'
+
+services:
+  kafka:
+    image: confluentinc/cp-kafka:latest
+    hostname: broker
+    container_name: kafka
+    ports:
+      - "9092:9092"
+    env_file:
+      - .env
+    environment:
+      KAFKA_BROKER_ID: ${KAFKA_BROKER_ID}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: ${KAFKA_LISTENER_SECURITY_PROTOCOL_MAP}
+      KAFKA_ADVERTISED_LISTENERS: ${KAFKA_ADVERTISED_LISTENERS}
+      KAFKA_PROCESS_ROLES: ${KAFKA_PROCESS_ROLES}
+      KAFKA_NODE_ID: ${KAFKA_NODE_ID}
+      KAFKA_CONTROLLER_QUORUM_VOTERS: ${KAFKA_CONTROLLER_QUORUM_VOTERS}
+      KAFKA_LISTENERS: ${KAFKA_LISTENERS}
+      KAFKA_INTER_BROKER_LISTENER_NAME: ${KAFKA_INTER_BROKER_LISTENER_NAME}
+      KAFKA_CONTROLLER_LISTENER_NAMES: ${KAFKA_CONTROLLER_LISTENER_NAMES}
+      KAFKA_LOG_DIRS: ${KAFKA_LOG_DIRS}
+      CLUSTER_ID: ${CLUSTER_ID}
+    networks:
+      - kafka-redis-network
+
+  zipkin:
+    image: openzipkin/zipkin:latest
+    container_name: zipkin
+    ports:
+      - "9411:9411"
+    networks:
+      - kafka-redis-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    networks:
+      - kafka-redis-network
+
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: redis-commander
+    depends_on:
+      - redis
+    ports:
+      - "8081:8081"
+
+    env_file:
+      - .env
+    environment:
+      - REDIS_HOSTS=${REDIS_HOSTS}
+    networks:
+      - kafka-redis-network
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    depends_on:
+      - kafka
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      KAFKA_CLUSTERS_0_NAME: ${KAFKA_CLUSTERS_NAME}
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: ${SPRING_KAFKA_BOOTSTRAP_SERVERS}
+      KAFKA_CLUSTERS_0_ZOOKEEPER: 
+    networks:
+      - kafka-redis-network
+
+  postgres:
+    image: postgres:latest
+    container_name: postgres
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASS}
+      POSTGRES_DB: ${POSTGRES_DB}
+      # Set PostgreSQL to use scram-sha-256 authentication by default
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    networks:
+      - kafka-redis-network
+
+  payment-gateway:
+    build:
+      context: ./payment-gateway-service
+      dockerfile: Dockerfile.payment-gateway
+    ports:
+      - "8082:8080"
+    depends_on:
+      - kafka
+      - postgres
+      - qr-code-service
+    env_file:
+      - .env
+    environment:
+      - DB_SOURCE=${DB_SOURCE}
+      - SERVER_ADDRESS=:8080
+      - KAFKA_BROKERS=kafka:29092
+    networks:
+      - kafka-redis-network
+
+  order-management:
+    build:
+      context: ./order-management-service
+      dockerfile: Dockerfile.order-management
+    ports:
+      - "8083:8085" # Changed to match the application port
+    depends_on:
+      - kafka
+      - postgres
+    env_file:
+      - .env
+    environment:
+      - SPRING_DATASOURCE_URL=${SPRINGBOOT_DB_URL}
+      - SPRING_DATASOURCE_USERNAME=${SPRINGBOOT_DB_USERNAME}
+      - SPRING_DATASOURCE_PASSWORD=${SPRINGBOOT_DB_PASSWORD}
+      - SPRING_KAFKA_BOOTSTRAP_SERVERS=${SPRING_KAFKA_BOOTSTRAP_SERVERS}
+      - SPRING_JPA_HIBERNATE_DDL_AUTO=none
+      - SPRING_FLYWAY_ENABLED=true
+      - SPRING_FLYWAY_LOCATIONS=classpath:db/migration
+      - SPRING_FLYWAY_SCHEMAS=order_management
+    networks:
+      - kafka-redis-network
+
+  qr-code-service:
+    build:
+      context: ./qr-code-service
+      dockerfile: Dockerfile.qr-code-service
+    ports:
+      - "8000:8000"
+    depends_on:
+      - kafka
+    env_file:
+      - .env
+    environment:
+      - KAFKA_BROKERS=${KAFKA_BROKERS}
+    networks:
+      - kafka-redis-network
+
+volumes:
+  redis-data:
+  pg-data:
+  kafka-data:
+
+networks:
+  kafka-redis-network:
+    driver: bridge

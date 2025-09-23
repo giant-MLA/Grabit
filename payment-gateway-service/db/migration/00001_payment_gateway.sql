@@ -1,3 +1,5 @@
+-- +goose Up
+-- +goose StatementBegin
 CREATE TABLE wallets (
     id SERIAL PRIMARY KEY,
     user_id VARCHAR(50) UNIQUE NOT NULL,
@@ -23,3 +25,17 @@ CREATE TABLE transactions (
 CREATE INDEX idx_user_id ON wallets(user_id);
 CREATE INDEX idx_order_id ON transactions(order_id);
 CREATE INDEX idx_transaction_status ON transactions(status);
+
+-- Add foreign key constraints
+ALTER TABLE transactions
+    ADD CONSTRAINT fk_transactions_user_id FOREIGN KEY (user_id) REFERENCES wallets(user_id) ON DELETE CASCADE;
+-- +goose StatementEnd
+
+-- +goose Down
+-- +goose StatementBegin
+ALTER TABLE transactions
+    DROP CONSTRAINT IF EXISTS fk_transactions_user_id;
+
+DROP TABLE IF EXISTS transactions;
+DROP TABLE IF EXISTS wallets;
+-- +goose StatementEnd

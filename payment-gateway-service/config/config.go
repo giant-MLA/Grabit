@@ -13,7 +13,7 @@ type Config struct {
 
 func LoadConfig() *Config {
 	return &Config{
-		DBSource:      getEnv("DB_SOURCE", "host=localhost port=5432 user=admin password=secret dbname=peru sslmode=disable"),
+		DBSource:      getEnv("DB_SOURCE", "host=localhost port=5432 user=postgres password=postgres dbname=payment_gateway sslmode=disable"),
 		ServerAddress: getEnv("SERVER_ADDRESS", ":8080"),
 		KafkaBrokers:  getEnvAsSlice("KAFKA_BROKERS", []string{"localhost:9093"}), // Updated to use port 9093
 	}

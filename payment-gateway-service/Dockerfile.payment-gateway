@@ -1,0 +1,31 @@
+FROM golang:1.24 AS builder
+WORKDIR /app
+
+# Copy go mod and sum files
+COPY go.mod go.sum ./
+
+# Download dependencies
+RUN go mod download
+
+# Copy source code
+COPY . .
+
+# Build the application
+RUN go build -o payment-gateway-service
+
+# Build the migrate command
+RUN go build -o migrate ./cmd/migrate
+
+FROM golang:1.24
+WORKDIR /app
+
+# Copy the built application and migrate command from the builder stage
+COPY --from=builder /app/payment-gateway-service .
+COPY --from=builder /app/migrate .
+COPY --from=builder /app/db/migration ./db/migration
+
+# Expose port
+EXPOSE 8080
+
+# Run migrations and then start the application
+CMD ./migrate up && ./payment-gateway-service

@@ -1,0 +1,33 @@
+# Maven dependencies and build outputs
+target/
+.mvn/
+mvnw
+mvnw.cmd
+
+# IDE files
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+
+# OS generated files
+.DS_Store*
+ehthumbs.db
+Icon?
+Thumbs.db
+
+# Logs
+*.log
+
+# Git files
+.git/
+.gitignore
+
+# Docker files
+Dockerfile*
+.dockerignore
+
+# Test reports
+surefire-reports/
+failsafe-reports/

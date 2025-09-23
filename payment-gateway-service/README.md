@@ -12,6 +12,90 @@ A robust payment gateway service built with Go, featuring wallet management, tra
 - Database integration with PostgreSQL
 - Structured logging and metrics collection
 
+## Architecture Overview
+
+```mermaid
+graph TD
+    A[Client] --> B[API Gateway]
+    B --> C[Payment Gateway Service]
+    C --> D[(PostgreSQL Database)]
+    C --> E[Kafka Message Broker]
+    E --> F[Event Consumers]
+    
+    subgraph PaymentGatewayService
+        C --> G[Wallet Service]
+        C --> H[Transaction Service]
+        C --> I[Validation Layer]
+        C --> J[Error Handling]
+    end
+    
+    subgraph ExternalSystems
+        F --> K[Fraud Detection]
+        F --> L[Analytics]
+        F --> M[Notifications]
+    end
+```
+
+## Payment Lifecycle
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant A as API
+    participant W as Wallet Service
+    participant T as Transaction Service
+    participant D as Database
+    participant K as Kafka
+    
+    U->>A: 1. Create Wallet
+    A->>W: Create Wallet
+    W->>D: Save Wallet
+    D-->>W: Wallet Created
+    W-->>A: Wallet Response
+    A->>U: Wallet Created
+    
+    U->>A: 2. Reserve Payment
+    A->>T: Reserve Payment
+    T->>W: Reserve Funds
+    W->>D: Update Wallet<br/>(Decrease Balance,<br/>Increase Reserved)
+    D-->>W: Wallet Updated
+    W-->>T: Funds Reserved
+    T->>D: Create Transaction
+    D-->>T: Transaction Created
+    T->>K: Publish RESERVED Event
+    K-->>T: Event Published
+    T-->>A: Reservation Success
+    A->>U: Payment Reserved
+    
+    alt Release Funds
+        U->>A: 3a. Release Funds
+        A->>T: Release Funds
+        T->>W: Release Funds
+        W->>D: Update Wallet<br/>(Decrease Reserved)
+        D-->>W: Wallet Updated
+        W-->>T: Funds Released
+        T->>D: Update Transaction<br/>Status=COMPLETED
+        D-->>T: Transaction Updated
+        T->>K: Publish COMPLETED Event
+        K-->>T: Event Published
+        T-->>A: Release Success
+        A->>U: Funds Released
+    else Cancel Transaction
+        U->>A: 3b. Cancel Transaction
+        A->>T: Cancel Transaction
+        T->>W: Return Funds
+        W->>D: Update Wallet<br/>(Increase Balance,<br/>Decrease Reserved)
+        D-->>W: Wallet Updated
+        W-->>T: Funds Returned
+        T->>D: Update Transaction<br/>Status=CANCELLED
+        D-->>T: Transaction Updated
+        T->>K: Publish CANCELLED Event
+        K-->>T: Event Published
+        T-->>A: Cancel Success
+        A->>U: Transaction Cancelled
+    end
+```
+
 ## Quick Start
 
 ### Prerequisites
@@ -49,10 +133,10 @@ A robust payment gateway service built with Go, featuring wallet management, tra
 │   └── kafka-test/          # Kafka connectivity test tools
 ├── config/                   # Configuration management
 ├── constants/                # Application constants
-├── database/                # Database connection and utilities
+├── database/                 # Database connection and utilities
 ├── handlers/                # HTTP request handlers
-├── metrics/                  # Metrics collection
-├── middleware/               # HTTP middleware
+├── metrics/                 # Metrics collection
+├── middleware/              # HTTP middleware
 ├── models/                   # Data models
 ├── scripts/                  # Kafka setup and management scripts
 ├── services/                # Business logic services
@@ -72,9 +156,14 @@ See [KAFKA_MANAGEMENT_GUIDE.md](KAFKA_MANAGEMENT_GUIDE.md) for detailed instruct
 
 ## API Endpoints
 
+### Health Check
 - `GET /health` - Health check endpoint
+
+### Wallet Management
 - `POST /wallets/{userId}` - Create a new wallet
 - `GET /wallets/{userId}` - Get wallet details
+
+### Transaction Processing
 - `POST /wallets/{userId}/reserve` - Reserve payment funds
 - `POST /transactions/{orderId}/release` - Release reserved funds
 - `POST /transactions/{orderId}/cancel` - Cancel a reserved transaction

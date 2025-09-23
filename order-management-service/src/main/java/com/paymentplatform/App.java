@@ -10,6 +10,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.kafka.annotation.EnableKafka;
+import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -25,6 +26,7 @@ import com.paymentplatform.service.OrderStateMachine;
 @EnableFeignClients
 @EnableTransactionManagement
 @EnableJpaRepositories(basePackages = "com.paymentplatform.repository")
+@Component
 
 public class App {
     public static void main(String[] args) {
@@ -55,6 +57,9 @@ public class App {
                         break;
                     case "CANCELLED":
                         orderService.cancelOrder(orderId);
+                        break;
+                    default:
+                        System.err.println("Unknown payment status: " + status);
                         break;
                 }
             } catch (Exception e) {

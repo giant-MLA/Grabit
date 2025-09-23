@@ -1,9 +1,12 @@
 package services
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/paymentplatform/payment-gateway-service/models"
 	"github.com/paymentplatform/payment-gateway-service/utils"
@@ -68,7 +71,7 @@ func NewTransactionService(db *gorm.DB, walletService *WalletService, kafkaProdu
 	return &TransactionService{db: db, walletService: walletService, kafkaProducer: kafkaProducer}
 }
 
-func (s *TransactionService) ReservePayment(userID string, amount, fee, orderID float64) error {
+func (s *TransactionService) ReservePayment(userID, orderID string, amount, fee float64) error {
 	tx := s.db.Begin()
 	defer func() {
 		if r := recover(); r != nil {
@@ -85,16 +88,41 @@ func (s *TransactionService) ReservePayment(userID string, amount, fee, orderID 
 	}
 
 	transaction := models.Transaction{
-		OrderID:        fmt.Sprintf("%f", orderID),
-		UserID:         userID,
-		Amount:         amount,
+		OrderID:       orderID,
+		UserID:        userID,
+		Amount:        amount,
 		TransactionFee: fee,
-		TotalAmount:    amount + fee,
-		Status:         "RESERVED",
+		TotalAmount:   amount + fee,
+		Status:        "RESERVED",
 	}
 	if err := tx.Create(&transaction).Error; err != nil {
 		tx.Rollback()
 		return err
+	}
+
+	// Call QR Code Service
+	qrReq := struct {
+		OrderID string  `json:"order_id"`
+		Amount  float64 `json:"amount"`
+	}{
+		OrderID: orderID,
+		Amount:  amount,
+	}
+	qrData, err := json.Marshal(qrReq)
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+	resp, err := http.Post("http://qr-code-service:8000/generate-qr", "application/json", bytes.NewBuffer(qrData))
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		tx.Rollback()
+		return fmt.Errorf("QR code generation failed with status: %d", resp.StatusCode)
 	}
 
 	if err := s.kafkaProducer.Publish("payment-events", fmt.Sprintf(`{"orderId": "%s", "status": "RESERVED"}`, orderID)); err != nil {
@@ -104,7 +132,6 @@ func (s *TransactionService) ReservePayment(userID string, amount, fee, orderID 
 
 	return tx.Commit().Error
 }
-
 func (s *TransactionService) ReleaseFunds(orderID string) error {
 	tx := s.db.Begin()
 	defer func() {
@@ -133,7 +160,19 @@ func (s *TransactionService) ReleaseFunds(orderID string) error {
 		return err
 	}
 
-	if err := s.kafkaProducer.Publish("payment-events", fmt.Sprintf(`{"orderId": "%s", "status": "COMPLETED"}`, orderID)); err != nil {
+	event := map[string]interface{}{
+		"orderId": orderID,
+		"status":  "COMPLETED",
+		"userId":  transaction.UserID,
+		"amount":  transaction.Amount,
+	}
+	eventData, err := json.Marshal(event)
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	if err := s.kafkaProducer.Publish("payment-event",string(eventData)); err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -181,7 +220,19 @@ func (s *TransactionService) CancelTransaction(orderID string) error {
 		return err
 	}
 
-	if err := s.kafkaProducer.Publish("payment-events", fmt.Sprintf(`{"orderId": "%s", "status": "CANCELLED"}`, orderID)); err != nil {
+	event := map[string]interface{}{
+		"orderId": orderID,
+		"status":  "CANCELLED",
+		"userId":  transaction.UserID,
+		"amount":  transaction.Amount,
+	}
+	eventData, err := json.Marshal(event)
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	if err := s.kafkaProducer.Publish("payment-events",string(eventData)); err != nil {
 		tx.Rollback()
 		return err
 	}

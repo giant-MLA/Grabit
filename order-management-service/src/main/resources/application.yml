@@ -1,5 +1,6 @@
 
 server:
+  address: 0.0.0.0
   port: 8085
 
 spring:
@@ -7,13 +8,13 @@ spring:
   application:
     name: order-management-service
   datasource:
-    url: jdbc:postgresql://localhost:5432/order_service_db?currentSchema=order_management
+    url: jdbc:postgresql://postgres:5432/order_service_db?currentSchema=order_management
     username: postgres
     password: admin
     driver-class-name: org.postgresql.Driver
   jpa:
     hibernate:
-      ddl-auto: validate
+      ddl-auto: none
     properties:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
@@ -21,25 +22,24 @@ spring:
       base-packages: com.paymentplatform.repository
   cloud:
     stream:
+      function:
+        definition: handlePaymentEvent
       bindings:
-        orderEvents-out-0:
-          destination: orderEvents
-          content-type: application/json
         handlePaymentEvent-in-0:
           destination: payment-events
           content-type: application/json
           group: order-service
+        orderEvents-out-0:
+          destination: orderEvents
+          content-type: application/json
       kafka:
         binder:
-          brokers: localhost:9092
-          configuration:
-            key.serializer: org.apache.kafka.common.serialization.StringSerializer
-            value.serializer: org.springframework.kafka.support.serializer.JsonSerializer
+          brokers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:kafka:29092}
   data:
     redis:
       repositories:
         enabled: false
-      host: localhost
+      host: redis
       port: 6379
   flyway:
     enabled: true
