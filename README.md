@@ -240,7 +240,7 @@ Before you begin, ensure you have the following installed:
 1. Clone the repository:
    ```bash
    git clone <repository-url>
-   cd milkshake-payment-platform
+   cd Grabit
    ```
 
 2. Set up environment variables:
