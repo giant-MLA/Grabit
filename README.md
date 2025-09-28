@@ -1,4 +1,4 @@
-# Milkshake Payment Platform
+# Grabit Payment Platform
 
 A comprehensive payment platform system built with microservices architecture, designed to handle secure payment processing, order management, and QR code generation for seamless transactions.
 
@@ -26,7 +26,7 @@ A comprehensive payment platform system built with microservices architecture, d
 
 ## Overview
 
-The Milkshake Payment Platform is a robust, scalable payment processing solution that facilitates secure transactions between buyers and sellers. The platform provides a complete ecosystem for managing orders, processing payments, generating QR codes for easy payment confirmation, and ensuring secure fund transfers.
+The Grabit Payment Platform is a robust, scalable payment processing solution that facilitates secure transactions between buyers and sellers. The platform provides a complete ecosystem for managing orders, processing payments, generating QR codes for easy payment confirmation, and ensuring secure fund transfers.
 
 Key features include:
 - Secure escrow-based payment processing
@@ -363,7 +363,7 @@ The platform uses an event-driven architecture with Kafka as the message broker:
 
 ## Contributing
 
-We welcome contributions to the Milkshake Payment Platform! To contribute:
+We welcome contributions to the Grabit Payment Platform! To contribute:
 
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/amazing-feature`)
