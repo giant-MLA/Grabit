@@ -6,7 +6,10 @@ import com.paymentplatform.dto.CreateOrderRequest;
 import com.paymentplatform.dto.UpdateDeliveryDetailsRequest;
 import com.paymentplatform.dto.OrderResponse;
 import com.paymentplatform.dto.PaginatedResponse;
+import com.paymentplatform.dto.PaymentReservationRequest;
+import com.paymentplatform.dto.PaymentReservationResponse;
 import com.paymentplatform.repository.*;
+
 import com.paymentplatform.domain.exception.OrderNotFoundException;
 import com.paymentplatform.domain.exception.InvalidOrderStateException;
 import com.google.zxing.BarcodeFormat;
@@ -50,13 +53,14 @@ public class OrderService {
     private final OrderStatusHistoryRepository orderStatusHistoryRepository;
     private final UserRepository userRepository;
     private final RedisTemplate<String, Object> redisTemplate;
+    private final PaymentClient paymentClient;
     private final Tracer tracer;
     private static final Logger logger = LoggerFactory.getLogger(OrderService.class);
     public OrderService(OrderRepository orderRepository, OrderStateMachine stateMachine, EventPublisher eventPublisher,
                         PaymentTransactionRepository paymentTransactionRepository, QrCodeRepository qrCodeRepository,
                         OrderNotificationRepository orderNotificationRepository, OrderEventRepository orderEventRepository,
                         OrderStatusHistoryRepository orderStatusHistoryRepository, UserRepository userRepository,
-                        RedisTemplate<String, Object> redisTemplate, Tracer tracer) {
+                        RedisTemplate<String, Object> redisTemplate, Tracer tracer, PaymentClient paymentClient) {
         this.orderRepository = orderRepository;
         this.stateMachine = stateMachine;
         this.eventPublisher = eventPublisher;
@@ -68,6 +72,7 @@ public class OrderService {
         this.userRepository = userRepository;
         this.redisTemplate = redisTemplate;
         this.tracer = tracer;
+        this.paymentClient = paymentClient;
     }
 
     @Transactional
@@ -99,19 +104,35 @@ public class OrderService {
 
         order = orderRepository.save(order);
 
-        PaymentTransaction reserveTx = new PaymentTransaction();
-        reserveTx.setTransactionId(UUID.randomUUID().toString());
-        reserveTx.setOrderId(order.getOrderId());
-        reserveTx.setTransactionType("RESERVE");
-        reserveTx.setAmount(order.getAmount().add(order.getTransactionFee()));
-        reserveTx.setCurrencyCode(order.getCurrencyCode());
-        reserveTx.setStatus("PENDING");
-        paymentTransactionRepository.save(reserveTx);
+// Call Payment Gateway Service to reserve payment and get QR code
+PaymentReservationRequest paymentRequest = new PaymentReservationRequest(
+        request.getAmount().doubleValue(),
+        request.getTransactionFee().doubleValue(),
+        order.getOrderId()
+);
 
-        order.setTransactionId(reserveTx.getTransactionId());
-        stateMachine.transition(order, OrderStatus.PAYMENT_RESERVED);
-        order.setPaymentStatus(PaymentStatus.RESERVED);
-        order = orderRepository.save(order);
+PaymentReservationResponse paymentResponse;
+try {
+    paymentResponse = paymentClient.reservePayment(request.getBuyerId(), paymentRequest);
+} catch (Exception e) {
+    logger.error("Failed to reserve payment for order: {}", order.getOrderId(), e);
+    throw new RuntimeException("Payment reservation failed: " + e.getMessage(), e);
+}
+
+PaymentTransaction reserveTx = new PaymentTransaction();
+reserveTx.setTransactionId(UUID.randomUUID().toString());
+reserveTx.setOrderId(order.getOrderId());
+reserveTx.setTransactionType("RESERVE");
+reserveTx.setAmount(order.getAmount().add(order.getTransactionFee()));
+reserveTx.setCurrencyCode(order.getCurrencyCode());
+reserveTx.setStatus("RESERVED");
+paymentTransactionRepository.save(reserveTx);
+
+order.setTransactionId(reserveTx.getTransactionId());
+order.setQrCodeData(paymentResponse.getQrCode());  // Store the QR code from payment service
+stateMachine.transition(order, OrderStatus.PAYMENT_RESERVED);
+order.setPaymentStatus(PaymentStatus.RESERVED);
+order = orderRepository.save(order);
 
           eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
                 order.getAmount(), order.getTransactionFee(), OrderStatus.PAYMENT_RESERVED));

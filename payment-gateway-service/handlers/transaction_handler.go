@@ -29,11 +29,12 @@ func (h *TransactionHandler) ReservePayment(c *gin.Context) {
 	}
 
 	userID := c.Param("userId")
-	if err := h.service.ReservePayment(userID, req.OrderID, req.TransactionFee, req.Amount); err != nil {
+	qrCode, err := h.service.ReservePayment(userID, req.OrderID, req.TransactionFee, req.Amount)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "Payment reserved successfully", "orderId": req.OrderID})
+	c.JSON(http.StatusOK, gin.H{"message": "Payment reserved successfully", "orderId": req.OrderID, "qrCode": qrCode})
 }
 
 func (h *TransactionHandler) ReleaseFunds(c *gin.Context) {

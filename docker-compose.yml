@@ -149,6 +149,31 @@ services:
     networks:
       - kafka-redis-network
 
+  notification-service:
+    build:
+      context: ./notification-service
+      dockerfile: Dockerfile.notification-service
+    ports:
+      - "8084:8083"
+    depends_on:
+      - kafka
+      - postgres
+    env_file:
+      - .env
+    environment:
+      - DB_SOURCE=host=postgres port=5432 user=${DB_USER} password=${DB_PASS} dbname=notification_service_db sslmode=disable
+      - SERVER_ADDRESS=:8083
+      - KAFKA_BROKERS=kafka:29092
+      - WHATSAPP_API_KEY=${WHATSAPP_API_KEY:-}
+      - WHATSAPP_PHONE_ID=${WHATSAPP_PHONE_ID:-}
+      - TWILIO_ACCOUNT_SID=${TWILIO_ACCOUNT_SID:-}
+      - TWILIO_AUTH_TOKEN=${TWILIO_AUTH_TOKEN:-}
+      - TWILIO_PHONE_NUMBER=${TWILIO_PHONE_NUMBER:-}
+      - SENDGRID_API_KEY=${SENDGRID_API_KEY:-}
+      - SENDGRID_FROM_EMAIL=${SENDGRID_FROM_EMAIL:-noreply@paymentplatform.com}
+    networks:
+      - kafka-redis-network
+
 volumes:
   redis-data:
   pg-data:
