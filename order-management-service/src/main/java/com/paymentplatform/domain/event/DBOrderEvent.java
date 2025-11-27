@@ -1,4 +1,4 @@
-package com.paymentplatform.domain.model;
+package com.paymentplatform.domain.event;
 
 import jakarta.persistence.*;
 import org.hibernate.annotations.JdbcTypeCode;

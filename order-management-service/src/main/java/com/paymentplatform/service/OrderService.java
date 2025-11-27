@@ -1,15 +1,10 @@
 package com.paymentplatform.service;
 
+import com.paymentplatform.domain.event.DBOrderEvent;
 import com.paymentplatform.domain.event.OrderEvent;
 import com.paymentplatform.domain.model.*;
-import com.paymentplatform.dto.CreateOrderRequest;
-import com.paymentplatform.dto.UpdateDeliveryDetailsRequest;
-import com.paymentplatform.dto.OrderResponse;
-import com.paymentplatform.dto.PaginatedResponse;
-import com.paymentplatform.dto.PaymentReservationRequest;
-import com.paymentplatform.dto.PaymentReservationResponse;
+import com.paymentplatform.dto.*;
 import com.paymentplatform.repository.*;
-
 import com.paymentplatform.domain.exception.OrderNotFoundException;
 import com.paymentplatform.domain.exception.InvalidOrderStateException;
 import com.google.zxing.BarcodeFormat;
@@ -30,7 +25,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-
 
 import java.io.ByteArrayOutputStream;
 import java.time.ZonedDateTime;
@@ -55,12 +49,16 @@ public class OrderService {
     private final RedisTemplate<String, Object> redisTemplate;
     private final PaymentClient paymentClient;
     private final Tracer tracer;
+    private final ProductRepository productRepository;
+    private final OrderItemRepository orderItemRepository;
     private static final Logger logger = LoggerFactory.getLogger(OrderService.class);
+
     public OrderService(OrderRepository orderRepository, OrderStateMachine stateMachine, EventPublisher eventPublisher,
-                        PaymentTransactionRepository paymentTransactionRepository, QrCodeRepository qrCodeRepository,
-                        OrderNotificationRepository orderNotificationRepository, OrderEventRepository orderEventRepository,
-                        OrderStatusHistoryRepository orderStatusHistoryRepository, UserRepository userRepository,
-                        RedisTemplate<String, Object> redisTemplate, Tracer tracer, PaymentClient paymentClient) {
+            PaymentTransactionRepository paymentTransactionRepository, QrCodeRepository qrCodeRepository,
+            OrderNotificationRepository orderNotificationRepository, OrderEventRepository orderEventRepository,
+            OrderStatusHistoryRepository orderStatusHistoryRepository, UserRepository userRepository,
+            RedisTemplate<String, Object> redisTemplate, Tracer tracer, PaymentClient paymentClient,
+            ProductRepository productRepository, OrderItemRepository orderItemRepository) {
         this.orderRepository = orderRepository;
         this.stateMachine = stateMachine;
         this.eventPublisher = eventPublisher;
@@ -73,6 +71,8 @@ public class OrderService {
         this.redisTemplate = redisTemplate;
         this.tracer = tracer;
         this.paymentClient = paymentClient;
+        this.productRepository = productRepository;
+        this.orderItemRepository = orderItemRepository;
     }
 
     @Transactional
@@ -104,39 +104,37 @@ public class OrderService {
 
         order = orderRepository.save(order);
 
-// Call Payment Gateway Service to reserve payment and get QR code
-PaymentReservationRequest paymentRequest = new PaymentReservationRequest(
-        request.getAmount().doubleValue(),
-        request.getTransactionFee().doubleValue(),
-        order.getOrderId()
-);
+        // Call Payment Gateway Service to reserve payment and get QR code
+        PaymentReservationRequest paymentRequest = new PaymentReservationRequest(
+                request.getAmount().doubleValue(),
+                request.getTransactionFee().doubleValue(),
+                order.getOrderId());
 
-PaymentReservationResponse paymentResponse;
-try {
-    paymentResponse = paymentClient.reservePayment(request.getBuyerId(), paymentRequest);
-} catch (Exception e) {
-    logger.error("Failed to reserve payment for order: {}", order.getOrderId(), e);
-    throw new RuntimeException("Payment reservation failed: " + e.getMessage(), e);
-}
+        PaymentReservationResponse paymentResponse;
+        try {
+            paymentResponse = paymentClient.reservePayment(request.getBuyerId(), paymentRequest);
+        } catch (Exception e) {
+            logger.error("Failed to reserve payment for order: {}", order.getOrderId(), e);
+            throw new RuntimeException("Payment reservation failed: " + e.getMessage(), e);
+        }
 
-PaymentTransaction reserveTx = new PaymentTransaction();
-reserveTx.setTransactionId(UUID.randomUUID().toString());
-reserveTx.setOrderId(order.getOrderId());
-reserveTx.setTransactionType("RESERVE");
-reserveTx.setAmount(order.getAmount().add(order.getTransactionFee()));
-reserveTx.setCurrencyCode(order.getCurrencyCode());
-reserveTx.setStatus("RESERVED");
-paymentTransactionRepository.save(reserveTx);
+        PaymentTransaction reserveTx = new PaymentTransaction();
+        reserveTx.setTransactionId(UUID.randomUUID().toString());
+        reserveTx.setOrderId(order.getOrderId());
+        reserveTx.setTransactionType("RESERVE");
+        reserveTx.setAmount(order.getAmount().add(order.getTransactionFee()));
+        reserveTx.setCurrencyCode(order.getCurrencyCode());
+        reserveTx.setStatus("RESERVED");
+        paymentTransactionRepository.save(reserveTx);
 
-order.setTransactionId(reserveTx.getTransactionId());
-order.setQrCodeData(paymentResponse.getQrCode());  // Store the QR code from payment service
-stateMachine.transition(order, OrderStatus.PAYMENT_RESERVED);
-order.setPaymentStatus(PaymentStatus.RESERVED);
-order = orderRepository.save(order);
+        order.setTransactionId(reserveTx.getTransactionId());
+        order.setQrCodeData(paymentResponse.getQrCode()); // Store the QR code from payment service
+        stateMachine.transition(order, OrderStatus.PAYMENT_RESERVED);
+        order.setPaymentStatus(PaymentStatus.RESERVED);
+        order = orderRepository.save(order);
 
-          eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
+        eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
                 order.getAmount(), order.getTransactionFee(), OrderStatus.PAYMENT_RESERVED));
-
 
         DBOrderEvent dbEvent = new DBOrderEvent();
         dbEvent.setOrderId(order.getOrderId());
@@ -145,7 +143,6 @@ order = orderRepository.save(order);
         dbEvent.setAggregateVersion(order.getVersion());
         dbEvent.setCorrelationId(UUID.randomUUID().toString());
         orderEventRepository.save(dbEvent);
-
 
         OrderNotification sellerNotif = new OrderNotification();
         sellerNotif.setOrderId(order.getOrderId());
@@ -160,13 +157,109 @@ order = orderRepository.save(order);
     }
 
     @Transactional
+    @PreAuthorize("hasRole('BUYER') and authentication.principal == #request.buyerId")
+    @NewSpan("create-order-by-product")
+    public OrderResponse createOrderByProduct(@Valid CreateOrderByProductRequest request) {
+        // Validate product
+        Product product = productRepository.findById(request.getProductId())
+                .orElseThrow(() -> new IllegalArgumentException("Product not found: " + request.getProductId()));
+
+        if (!product.getIsActive()) {
+            throw new IllegalArgumentException("Product is not active: " + product.getName());
+        }
+
+        // Validate buyer
+        Users buyer = userRepository.findById(request.getBuyerId())
+                .orElseThrow(() -> new IllegalArgumentException("Buyer not found: " + request.getBuyerId()));
+
+        // Calculate amounts
+        java.math.BigDecimal quantity = java.math.BigDecimal.valueOf(request.getQuantity());
+        java.math.BigDecimal amount = product.getPrice().multiply(quantity);
+        java.math.BigDecimal transactionFee = amount.multiply(java.math.BigDecimal.valueOf(0.02)); // 2% fee
+
+        // Create Order
+        Order order = new Order();
+        order.setOrderId(UUID.randomUUID().toString());
+        order.setBuyerId(request.getBuyerId());
+        order.setSellerId(product.getSellerId());
+        order.setPlatformId(request.getPlatformId());
+        order.setAmount(amount);
+        order.setTransactionFee(transactionFee);
+        order.setCurrencyCode(product.getCurrencyCode());
+        order.setStatus(OrderStatus.CREATED);
+        order.setPaymentStatus(PaymentStatus.PENDING);
+        order.setContactPhone(request.getContactPhone());
+        order.setDeliveryAddress(request.getDeliveryAddress());
+
+        order = orderRepository.save(order);
+
+        // Create Order Item
+        OrderItem item = new OrderItem();
+        item.setOrderItemId(UUID.randomUUID().toString());
+        item.setOrderId(order.getOrderId());
+        item.setProductId(product.getProductId());
+        item.setProductName(product.getName());
+        item.setQuantity(request.getQuantity());
+        item.setUnitPrice(product.getPrice());
+        item.setTotalPrice(amount);
+
+        orderItemRepository.save(item);
+
+        // Call Payment Gateway Service to reserve payment and get QR code
+        PaymentReservationRequest paymentRequest = new PaymentReservationRequest(
+                amount.doubleValue(),
+                transactionFee.doubleValue(),
+                order.getOrderId());
+
+        PaymentReservationResponse paymentResponse;
+        try {
+            paymentResponse = paymentClient.reservePayment(request.getBuyerId(), paymentRequest);
+        } catch (Exception e) {
+            logger.error("Failed to reserve payment for order: {}", order.getOrderId(), e);
+            throw new RuntimeException("Payment reservation failed: " + e.getMessage(), e);
+        }
+
+        // Create Transaction Record
+        PaymentTransaction reserveTx = new PaymentTransaction();
+        reserveTx.setTransactionId(UUID.randomUUID().toString());
+        reserveTx.setOrderId(order.getOrderId());
+        reserveTx.setTransactionType("RESERVE");
+        reserveTx.setAmount(amount.add(transactionFee));
+        reserveTx.setCurrencyCode(order.getCurrencyCode());
+        reserveTx.setStatus("RESERVED");
+        paymentTransactionRepository.save(reserveTx);
+
+        // Update Order
+        order.setTransactionId(reserveTx.getTransactionId());
+        order.setQrCodeData(paymentResponse.getQrCode());
+        stateMachine.transition(order, OrderStatus.PAYMENT_RESERVED);
+        order.setPaymentStatus(PaymentStatus.RESERVED);
+        order = orderRepository.save(order);
+
+        // Publish Events
+        eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
+                order.getAmount(), order.getTransactionFee(), OrderStatus.PAYMENT_RESERVED));
+
+        DBOrderEvent dbEvent = new DBOrderEvent();
+        dbEvent.setOrderId(order.getOrderId());
+        dbEvent.setEventType("PAYMENT_RESERVED");
+        dbEvent.setEventData("{\"amount\": " + order.getAmount() + ", \"status\": \"PAYMENT_RESERVED\"}");
+        dbEvent.setAggregateVersion(order.getVersion());
+        dbEvent.setCorrelationId(UUID.randomUUID().toString());
+        orderEventRepository.save(dbEvent);
+
+        // Return Response
+        return mapToOrderResponse(order);
+    }
+
+    @Transactional
     @PreAuthorize("hasRole('SELLER') and authentication.principal == #orderId.sellerId")
     @NewSpan("update-delivery-details")
     public OrderResponse updateDeliveryDetails(String orderId, @Valid UpdateDeliveryDetailsRequest request) {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new OrderNotFoundException("Order not found: " + orderId));
 
-                if (!OrderStatus.PAYMENT_RESERVED.equals(order.getStatus())) {
+        if (!OrderStatus.PAYMENT_RESERVED.equals(order.getStatus())) {
             throw new InvalidOrderStateException("Order must be in PAYMENT_RESERVED state, got: " + order.getStatus());
         }
         Order finalOrder = order;
@@ -175,8 +268,6 @@ order = orderRepository.save(order);
         if (!seller.getRoles().contains(Users.Role.SELLER)) {
             throw new IllegalArgumentException("User is not a SELLER: " + order.getSellerId());
         }
-        
-        
 
         order.setDeliveryAddress(request.getDeliveryAddress());
         order.setDeliveryCity(request.getDeliveryCity());
@@ -193,7 +284,6 @@ order = orderRepository.save(order);
         order.setDeliveryMethod(request.getDeliveryMethod());
         stateMachine.transition(order, OrderStatus.AWAITING_BUYER_CONFIRMATION);
         order = orderRepository.save(order);
-
 
         DBOrderEvent dbEvent = new DBOrderEvent();
         dbEvent.setOrderId(order.getOrderId());
@@ -271,6 +361,14 @@ order = orderRepository.save(order);
         dbEvent.setAggregateVersion(order.getVersion());
         dbEvent.setCorrelationId(UUID.randomUUID().toString());
         orderEventRepository.save(dbEvent);
+
+        DBOrderEvent confirmedEvent = new DBOrderEvent();
+        confirmedEvent.setOrderId(order.getOrderId());
+        confirmedEvent.setEventType("CONFIRMED");
+        confirmedEvent.setEventData("{\"confirmed_at\": \"" + order.getConfirmedAt() + "\"}");
+        confirmedEvent.setAggregateVersion(order.getVersion());
+        confirmedEvent.setCorrelationId(UUID.randomUUID().toString());
+        orderEventRepository.save(confirmedEvent);
 
         eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
                 order.getAmount(), order.getTransactionFee(), OrderStatus.QR_GENERATED));
@@ -488,12 +586,11 @@ order = orderRepository.save(order);
     public PaginatedResponse<OrderResponse> listOrders(String userId, int page, int size) {
         Pageable pageable = PageRequest.of(page, size);
         Page<Order> orderPage = orderRepository.findByBuyerId(userId, pageable);
-        List<OrderResponse> orders = orderPage.getContent().stream()
-                .map(this::mapToOrderResponse)
+        List<OrderResponse> orders = orderPage.getContent().stream().map(this::mapToOrderResponse)
                 .collect(Collectors.toList());
-        return new PaginatedResponse<>(orders, page,size,orderPage.getTotalPages(), orderPage.getTotalElements());
+        return new PaginatedResponse<>(orders, page, size, orderPage.getTotalPages(), orderPage.getTotalElements());
     }
-   
+
     @Scheduled(cron = "0 0 0 * * ?")
     @Transactional
     @NewSpan("expire-qr-codes")
@@ -525,14 +622,12 @@ order = orderRepository.save(order);
                         order.getDeliveryWindowEnd(),
                         order.getDeliveryCost(),
                         order.getDeliveryInstructions(),
-                        order.getDeliveryMethod()
-                ),
+                        order.getDeliveryMethod()),
                 order.getQrCodeData(),
                 order.getCreatedAt(),
                 order.getUpdatedAt(),
                 order.getConfirmedAt(),
                 order.getDeliveredAt(),
-                order.getCancelledAt()
-        );
+                order.getCancelledAt());
     }
 }

@@ -1,8 +1,8 @@
 package com.paymentplatform.controller;
+
 import com.paymentplatform.service.OrderService;
 
 import com.paymentplatform.dto.*;
-
 
 import java.util.List;
 import org.springframework.http.ResponseEntity;
@@ -12,8 +12,6 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/orders")
 public class OrderController {
-
-
 
     private final OrderService orderService;
 
@@ -29,9 +27,18 @@ public class OrderController {
         return ResponseEntity.ok(apiResponse);
     }
 
+    @PostMapping("/by-product")
+    @PreAuthorize("permitAll")
+    public ResponseEntity<ApiResponse<OrderResponse>> createOrderByProduct(
+            @RequestBody CreateOrderByProductRequest request) {
+        OrderResponse orderResponse = orderService.createOrderByProduct(request);
+        ApiResponse<OrderResponse> apiResponse = ApiResponse.success("Order created successfully", orderResponse);
+        return ResponseEntity.ok(apiResponse);
+    }
+
     @PutMapping("/{orderId}/delivery-details")
     public ResponseEntity<ApiResponse<OrderResponse>> updateDeliveryDetails(@PathVariable String orderId,
-                                                                           @RequestBody UpdateDeliveryDetailsRequest request) {
+            @RequestBody UpdateDeliveryDetailsRequest request) {
         OrderResponse orderResponse = orderService.updateDeliveryDetails(orderId, request);
         ApiResponse<OrderResponse> apiResponse = ApiResponse.success("Delivery details updated", orderResponse);
         return ResponseEntity.ok(apiResponse);
@@ -40,24 +47,30 @@ public class OrderController {
     @PostMapping("/{orderId}/confirm")
     public ResponseEntity<ApiResponse<OrderResponse>> confirmOrder(@PathVariable String orderId) {
         OrderResponse orderResponse = orderService.confirmOrder(orderId);
-        ApiResponse<OrderResponse> apiResponse = ApiResponse.success("Order confirmed, QR code generation triggered", orderResponse);
+        ApiResponse<OrderResponse> apiResponse = ApiResponse.success("Order confirmed, QR code generation triggered",
+                orderResponse);
         return ResponseEntity.ok(apiResponse);
     }
 
     @PostMapping("/{orderId}/complete")
-    public ResponseEntity<ApiResponse<OrderResponse>> completeOrder(@PathVariable String orderId, @RequestParam String qrCode) {
+    public ResponseEntity<ApiResponse<OrderResponse>> completeOrder(@PathVariable String orderId,
+            @RequestParam String qrCode) {
         OrderResponse orderResponse = orderService.completeOrder(orderId, qrCode);
-        ApiResponse<OrderResponse> apiResponse = ApiResponse.success("Order completed, payment released", orderResponse);
+        ApiResponse<OrderResponse> apiResponse = ApiResponse.success("Order completed, payment released",
+                orderResponse);
         return ResponseEntity.ok(apiResponse);
     }
+
     @PostMapping("/{orderId}/cancel")
     public ResponseEntity<ApiResponse<OrderResponse>> cancelOrder(@PathVariable String orderId) {
         return ResponseEntity.ok(ApiResponse.success("Order cancelled", orderService.cancelOrder(orderId)));
     }
 
     @PostMapping("/{orderId}/refund")
-    public ResponseEntity<ApiResponse<OrderResponse>> refundOrder(@PathVariable String orderId,@RequestParam String refundReason) {
-        return ResponseEntity.ok(ApiResponse.success("Order refunded", orderService.refundOrder(orderId,refundReason)));
+    public ResponseEntity<ApiResponse<OrderResponse>> refundOrder(@PathVariable String orderId,
+            @RequestParam String refundReason) {
+        return ResponseEntity
+                .ok(ApiResponse.success("Order refunded", orderService.refundOrder(orderId, refundReason)));
     }
 
     @GetMapping("/{orderId}")
@@ -65,12 +78,12 @@ public class OrderController {
         return ResponseEntity.ok(ApiResponse.success("Order retrieved", orderService.getOrder(orderId)));
     }
 
-   @GetMapping
-public PaginatedResponse<OrderResponse> listOrders(
-    @RequestParam String userId,
-    @RequestParam(defaultValue = "0") int page,
-    @RequestParam(defaultValue = "10") int size) {
-    return orderService.listOrders(userId, page, size);
-}
-  
+    @GetMapping
+    public PaginatedResponse<OrderResponse> listOrders(
+            @RequestParam String userId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size) {
+        return orderService.listOrders(userId, page, size);
+    }
+
 }
