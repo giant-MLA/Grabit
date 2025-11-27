@@ -133,6 +133,9 @@ public class OrderService {
         order.setPaymentStatus(PaymentStatus.RESERVED);
         order = orderRepository.save(order);
 
+        recordStatusChange(order.getOrderId(), OrderStatus.CREATED, OrderStatus.PAYMENT_RESERVED,
+                request.getBuyerId(), "Payment reserved", null);
+
         eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
                 order.getAmount(), order.getTransactionFee(), OrderStatus.PAYMENT_RESERVED));
 
@@ -236,6 +239,9 @@ public class OrderService {
         order.setPaymentStatus(PaymentStatus.RESERVED);
         order = orderRepository.save(order);
 
+        recordStatusChange(order.getOrderId(), OrderStatus.CREATED, OrderStatus.PAYMENT_RESERVED,
+                request.getBuyerId(), "Payment reserved", null);
+
         // Publish Events
         eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
                 order.getAmount(), order.getTransactionFee(), OrderStatus.PAYMENT_RESERVED));
@@ -277,18 +283,11 @@ public class OrderService {
         order.setContactInfo(request.getContactInfo());
         order.setContactPhone(request.getContactPhone());
         order.setContactEmail(request.getContactEmail());
-        order.setDeliveryWindowStart(request.getDeliveryWindowStart());
-        order.setDeliveryWindowEnd(request.getDeliveryWindowEnd());
-        order.setDeliveryCost(request.getDeliveryCost());
-        order.setDeliveryInstructions(request.getDeliveryInstructions());
-        order.setDeliveryMethod(request.getDeliveryMethod());
-        stateMachine.transition(order, OrderStatus.AWAITING_BUYER_CONFIRMATION);
-        order = orderRepository.save(order);
 
         DBOrderEvent dbEvent = new DBOrderEvent();
         dbEvent.setOrderId(order.getOrderId());
-        dbEvent.setEventType("AWAITING_BUYER_CONFIRMATION");
-        dbEvent.setEventData("{\"delivery_cost\": " + order.getDeliveryCost() + "}");
+        dbEvent.setEventType("DELIVERY_DETAILS_UPDATED");
+        dbEvent.setEventData("{\"delivery_address\": \"" + request.getDeliveryAddress() + "\"}");
         dbEvent.setAggregateVersion(order.getVersion());
         dbEvent.setCorrelationId(UUID.randomUUID().toString());
         orderEventRepository.save(dbEvent);
@@ -354,6 +353,9 @@ public class OrderService {
         stateMachine.transition(order, OrderStatus.QR_GENERATED);
         order = orderRepository.save(order);
 
+        recordStatusChange(order.getOrderId(), OrderStatus.CONFIRMED, OrderStatus.QR_GENERATED,
+                "SYSTEM", "QR Code generated", null);
+
         DBOrderEvent dbEvent = new DBOrderEvent();
         dbEvent.setOrderId(order.getOrderId());
         dbEvent.setEventType("QR_GENERATED");
@@ -369,9 +371,6 @@ public class OrderService {
         confirmedEvent.setAggregateVersion(order.getVersion());
         confirmedEvent.setCorrelationId(UUID.randomUUID().toString());
         orderEventRepository.save(confirmedEvent);
-
-        eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
-                order.getAmount(), order.getTransactionFee(), OrderStatus.QR_GENERATED));
 
         OrderNotification sellerNotif = new OrderNotification();
         sellerNotif.setOrderId(order.getOrderId());
@@ -434,6 +433,9 @@ public class OrderService {
         order.setDeliveredAt(ZonedDateTime.now());
         order = orderRepository.save(order);
 
+        recordStatusChange(order.getOrderId(), OrderStatus.QR_GENERATED, OrderStatus.DELIVERED,
+                order.getBuyerId(), "Order completed", null);
+
         DBOrderEvent dbEvent = new DBOrderEvent();
         dbEvent.setOrderId(order.getOrderId());
         dbEvent.setEventType("DELIVERED");
@@ -486,6 +488,9 @@ public class OrderService {
         order.setPaymentStatus(PaymentStatus.CANCELLED);
         order.setCancelledAt(ZonedDateTime.now());
         order = orderRepository.save(order);
+
+        recordStatusChange(order.getOrderId(), OrderStatus.CREATED, OrderStatus.CANCELLED,
+                order.getBuyerId(), "Order cancelled", null);
 
         DBOrderEvent dbEvent = new DBOrderEvent();
         dbEvent.setOrderId(order.getOrderId());
@@ -551,6 +556,9 @@ public class OrderService {
         order.setRefundReason(refundReason);
         order = orderRepository.save(order);
 
+        recordStatusChange(order.getOrderId(), OrderStatus.DELIVERED, OrderStatus.REFUNDED,
+                "SELLER", "Order refunded", null);
+
         DBOrderEvent dbEvent = new DBOrderEvent();
         dbEvent.setOrderId(order.getOrderId());
         dbEvent.setEventType("REFUNDED");
@@ -597,6 +605,32 @@ public class OrderService {
     public void expireQrCodes() {
         int count = qrCodeRepository.expireQrCodes(ZonedDateTime.now());
         logger.info("Expired {} QR codes", count);
+    }
+
+    private void recordStatusChange(String orderId, OrderStatus previousStatus, OrderStatus newStatus,
+            String changedBy, String reason, String metadata) {
+        OrderStatusHistory history = new OrderStatusHistory();
+        history.setOrderId(orderId);
+        history.setPreviousStatus(previousStatus != null ? previousStatus.name() : null);
+        history.setNewStatus(newStatus.name());
+        history.setChangedAt(ZonedDateTime.now());
+        history.setChangedBy(changedBy);
+        history.setReason(reason);
+        history.setMetadata(metadata);
+
+        orderStatusHistoryRepository.save(history);
+
+        logger.info("Status change recorded for order {}: {} -> {}",
+                orderId, previousStatus, newStatus);
+    }
+
+    @Transactional(readOnly = true)
+    @NewSpan("get-order-status-history")
+    public List<OrderStatusHistory> getOrderStatusHistory(String orderId) {
+        if (tracer.currentSpan() != null) {
+            tracer.currentSpan().tag("order.id", orderId);
+        }
+        return orderStatusHistoryRepository.findByOrderIdOrderByChangedAtDesc(orderId);
     }
 
     private OrderResponse mapToOrderResponse(Order order) {
