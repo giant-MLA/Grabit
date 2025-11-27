@@ -186,7 +186,7 @@ The Notification Service handles all communication with users:
 
 ### Chat Integration Service
 
-**Technology Stack:** Python, FastAPI, WebSocket, PostgreSQL
+**Technology Stack:** Go, Gin, GORM, PostgreSQL, WebSocket
 
 The Chat Integration Service enables real-time communication between buyers and sellers:
 - WebSocket connections for instant messaging

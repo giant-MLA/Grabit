@@ -50,7 +50,6 @@ services:
       - redis
     ports:
       - "8081:8081"
-
     env_file:
       - .env
     environment:
@@ -83,12 +82,50 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASS}
       POSTGRES_DB: ${POSTGRES_DB}
-      # Set PostgreSQL to use scram-sha-256 authentication by default
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
     ports:
       - "5432:5432"
     volumes:
       - pg-data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - kafka-redis-network
+
+  nginx:
+    image: nginx:latest
+    container_name: nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - order-management
+      - payment-gateway
+      - qr-code-service
+      - notification-service
+      - chat-integration-service
+    networks:
+      - kafka-redis-network
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+    networks:
+      - kafka-redis-network
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources
+    depends_on:
+      - prometheus
     networks:
       - kafka-redis-network
 
@@ -116,7 +153,7 @@ services:
       context: ./order-management-service
       dockerfile: Dockerfile.order-management
     ports:
-      - "8083:8085" # Changed to match the application port
+      - "8083:8085"
     depends_on:
       - kafka
       - postgres
@@ -171,6 +208,26 @@ services:
       - TWILIO_PHONE_NUMBER=${TWILIO_PHONE_NUMBER:-}
       - SENDGRID_API_KEY=${SENDGRID_API_KEY:-}
       - SENDGRID_FROM_EMAIL=${SENDGRID_FROM_EMAIL:-noreply@paymentplatform.com}
+    networks:
+      - kafka-redis-network
+
+  chat-integration-service:
+    build:
+      context: ./chat-integration-service
+      dockerfile: Dockerfile.chat-integration
+    ports:
+      - "8085:8085"
+    depends_on:
+      - kafka
+      - postgres
+    env_file:
+      - .env
+    environment:
+      - DB_SOURCE=host=postgres port=5432 user=${DB_USER} password=${DB_PASS} dbname=chat_service_db sslmode=disable
+      - SERVER_ADDRESS=:8085
+      - KAFKA_BROKERS=kafka:29092
+      - ORDER_SERVICE_URL=http://order-management:8083
+      - WHATSAPP_WEBHOOK_TOKEN=${WHATSAPP_WEBHOOK_TOKEN:-}
     networks:
       - kafka-redis-network
 
