@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qr-code-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: qr-code-service
+  template:
+    metadata:
+      labels:
+        app: qr-code-service
+    spec:
+      containers:
+      - name: qr-code-service
+        image: qr-code-service:latest
+        imagePullPolicy: Never
+        env:
+        - name: KAFKA_BROKERS
+          valueFrom:
+            configMapKeyRef:
+              name: env-config
+              key: KAFKA_BROKERS
+        ports:
+        - containerPort: 8000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qr-code-service
+spec:
+  ports:
+  - port: 8000
+  selector:
+    app: qr-code-service

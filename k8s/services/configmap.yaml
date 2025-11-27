@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: env-config
+data:
+  DB_USER: "postgres"
+  DB_PASS: "admin"
+  POSTGRES_DB: "order_service_db"
+  KAFKA_BROKERS: "kafka:29092"
+  SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+  SPRINGBOOT_DB_URL: "jdbc:postgresql://postgres:5432/order_service_db"
+  SPRINGBOOT_DB_USERNAME: "postgres"
+  SPRINGBOOT_DB_PASSWORD: "admin"
+  DB_SOURCE_PAYMENT: "host=postgres port=5432 user=postgres password=admin dbname=payment_service_db sslmode=disable"
+  DB_SOURCE_NOTIFICATION: "host=postgres port=5432 user=postgres password=admin dbname=notification_service_db sslmode=disable"
+  DB_SOURCE_CHAT: "host=postgres port=5432 user=postgres password=admin dbname=chat_service_db sslmode=disable"
+  REDIS_HOSTS: "redis"

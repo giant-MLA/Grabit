@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chat-integration-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: chat-integration-service
+  template:
+    metadata:
+      labels:
+        app: chat-integration-service
+    spec:
+      containers:
+      - name: chat-integration-service
+        image: chat-integration-service:latest
+        imagePullPolicy: Never
+        env:
+        - name: DB_SOURCE
+          valueFrom:
+            configMapKeyRef:
+              name: env-config
+              key: DB_SOURCE_CHAT
+        - name: SERVER_ADDRESS
+          value: ":8085"
+        - name: KAFKA_BROKERS
+          valueFrom:
+            configMapKeyRef:
+              name: env-config
+              key: KAFKA_BROKERS
+        - name: ORDER_SERVICE_URL
+          value: "http://order-management:8083"
+        ports:
+        - containerPort: 8085
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chat-integration-service
+spec:
+  ports:
+  - port: 8085
+  selector:
+    app: chat-integration-service
