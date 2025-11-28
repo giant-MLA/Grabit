@@ -254,32 +254,21 @@ Before you begin, ensure you have the following installed:
    # Edit .env with your configurations
    ```
 
-3. Build the services:
+3. Build the container images:
    ```bash
-   # Using Podman
+   # Using Podman (recommended)
    ./build-images.sh
-   
-   # OR using Docker Compose
-   docker-compose build
    ```
 
-4. Start the platform:
-   
-   **Option A: Kubernetes (Recommended)**
+4. Deploy the platform using Kubernetes:
    ```bash
    ./deploy.sh
    ```
 
-   **Option B: Docker Compose (Legacy)**
-   ```bash
-   docker-compose up -d
-   ```
-
 5. Verify services are running:
    ```bash
-   kubectl get pods
-   # OR
-   docker-compose ps
+   kubectl get pods -n default
+   kubectl get services -n default
    ```
 
 ## Deployment
@@ -303,9 +292,9 @@ kubectl delete -f k8s/services/
 kubectl delete -f k8s/infra/
 ```
 
-### Local Development with Docker Compose
+### Local Development with Docker Compose (Legacy)
 
-For quick local testing without Kubernetes, you can still use Docker Compose:
+For quick local testing without Kubernetes (not recommended for production-like environments):
 
 ```bash
 # Start all services
@@ -317,6 +306,8 @@ docker-compose down
 # View logs
 docker-compose logs -f <service-name>
 ```
+
+> **Note**: This method is provided for backward compatibility only. For a production-like environment, use Kubernetes deployment.
 
 ### Production Deployment
 
@@ -348,7 +339,14 @@ The platform includes comprehensive monitoring capabilities:
 
 Logs can be accessed through:
 ```bash
-docker-compose logs <service-name>
+# View logs for a specific pod
+kubectl logs <pod-name>
+
+# Follow logs in real-time
+kubectl logs -f <pod-name>
+
+# View logs for all pods of a service
+kubectl logs -l app=<service-name>
 ```
 
 ## Security
@@ -368,7 +366,11 @@ PostgreSQL is configured with SCRAM-SHA-256 authentication, which provides stron
 
 To access the database directly:
 ```bash
-docker-compose exec -e PGPASSWORD=admin postgres psql -U postgres -d order_service_db
+# Get the postgres pod name
+kubectl get pods -l app=postgres
+
+# Access the database
+kubectl exec -it <postgres-pod-name> -- psql -U postgres -d order_service_db
 ```
 
 ## Database Schema

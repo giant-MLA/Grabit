@@ -35,6 +35,15 @@ public class OrderController {
         return ResponseEntity.ok(apiResponse);
     }
 
+    @PostMapping("/cart")
+    @PreAuthorize("permitAll")
+    public ResponseEntity<ApiResponse<OrderResponse>> createOrderFromCart(
+            @RequestBody CreateOrderCartRequest request) {
+        OrderResponse orderResponse = orderService.createOrderFromCart(request);
+        ApiResponse<OrderResponse> apiResponse = ApiResponse.success("Order created successfully", orderResponse);
+        return ResponseEntity.ok(apiResponse);
+    }
+
     @PutMapping("/{orderId}/delivery-details")
     public ResponseEntity<ApiResponse<OrderResponse>> updateDeliveryDetails(@PathVariable String orderId,
             @RequestBody UpdateDeliveryDetailsRequest request) {

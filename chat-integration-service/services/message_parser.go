@@ -12,6 +12,26 @@ func NewMessageParser() *MessageParser {
 	return &MessageParser{}
 }
 
+// ParseCommand identifies the command from the message
+func (mp *MessageParser) ParseCommand(text string) (string, string) {
+	text = strings.TrimSpace(text)
+	upperText := strings.ToUpper(text)
+
+	if upperText == "START" || upperText == "HI" || upperText == "HELLO" {
+		return "START", ""
+	}
+
+	if upperText == "CHECKOUT" {
+		return "CHECKOUT", ""
+	}
+
+	if strings.HasPrefix(upperText, "TRACK ") {
+		return "TRACK", strings.TrimSpace(text[6:])
+	}
+
+	return "TEXT", text
+}
+
 // ParseQuantity extracts quantity from user message
 func (mp *MessageParser) ParseQuantity(message string) (int, error) {
 	// Remove non-numeric characters

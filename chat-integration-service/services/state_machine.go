@@ -23,7 +23,8 @@ func (sm *StateMachine) GetNextState(current models.ConversationState, hasData b
 		return models.StateAwaitingProduct
 	case models.StateAwaitingQuantity:
 		if hasData {
-			return models.StateAwaitingPhone
+			// Loop back to product selection (Cart flow) or proceed to checkout
+			return models.StateAwaitingProduct
 		}
 		return models.StateAwaitingQuantity
 	case models.StateAwaitingPhone:
@@ -48,10 +49,16 @@ func (sm *StateMachine) GetNextState(current models.ConversationState, hasData b
 func (sm *StateMachine) GetPrompt(state models.ConversationState, orderData *models.OrderData) string {
 	switch state {
 	case models.StateIdle:
-		return "👋 Welcome! I can help you place an order.\n\nPlease tell me the product name you'd like to order."
+		return "👋 Welcome! I can help you place an order.\n\n" +
+			"• Type a product name to start ordering\n" +
+			"• Type 'TRACK <OrderID>' to check status"
 
 	case models.StateAwaitingProduct:
-		return "🛍️ What product would you like to order?\n\nYou can search by product name."
+		msg := "🛍️ What product would you like to order?\n\nYou can search by product name."
+		if orderData != nil && len(orderData.Cart) > 0 {
+			msg += fmt.Sprintf("\n\n🛒 Cart: %d items. Type 'CHECKOUT' to finish.", len(orderData.Cart))
+		}
+		return msg
 
 	case models.StateAwaitingQuantity:
 		if orderData != nil && orderData.ProductName != "" {
@@ -68,19 +75,27 @@ func (sm *StateMachine) GetPrompt(state models.ConversationState, orderData *mod
 
 	case models.StateConfirming:
 		if orderData != nil {
-			total := orderData.Price * float64(orderData.Quantity)
+			var cartSummary string
+			var total float64
+			for _, item := range orderData.Cart {
+				itemTotal := item.Price * float64(item.Quantity)
+				total += itemTotal
+				cartSummary += fmt.Sprintf("- %s x%d (%.2f)\n", item.ProductName, item.Quantity, itemTotal)
+			}
+
+			// Fallback for single item flow if cart is empty (legacy support)
+			if len(orderData.Cart) == 0 {
+				total = orderData.Price * float64(orderData.Quantity)
+				cartSummary = fmt.Sprintf("- %s x%d (%.2f)\n", orderData.ProductName, orderData.Quantity, total)
+			}
+
 			return fmt.Sprintf("📋 *Order Summary*\n\n"+
-				"Product: %s\n"+
-				"Quantity: %d\n"+
-				"Unit Price: %.2f %s\n"+
+				"%s\n"+
 				"Total: %.2f %s\n"+
 				"Phone: %s\n"+
 				"Address: %s\n\n"+
 				"Reply 'YES' to confirm or 'NO' to cancel.",
-				orderData.ProductName,
-				orderData.Quantity,
-				orderData.Price,
-				orderData.CurrencyCode,
+				cartSummary,
 				total,
 				orderData.CurrencyCode,
 				orderData.Phone,
@@ -105,8 +120,8 @@ func (sm *StateMachine) GetPrompt(state models.ConversationState, orderData *mod
 func (sm *StateMachine) IsValidTransition(from, to models.ConversationState) bool {
 	validTransitions := map[models.ConversationState][]models.ConversationState{
 		models.StateIdle:             {models.StateAwaitingProduct},
-		models.StateAwaitingProduct:  {models.StateAwaitingQuantity, models.StateError},
-		models.StateAwaitingQuantity: {models.StateAwaitingPhone, models.StateError},
+		models.StateAwaitingProduct:  {models.StateAwaitingQuantity, models.StateAwaitingPhone, models.StateError}, // Phone is for checkout shortcut
+		models.StateAwaitingQuantity: {models.StateAwaitingProduct, models.StateAwaitingPhone, models.StateError},  // Product for loop, Phone for checkout
 		models.StateAwaitingPhone:    {models.StateAwaitingAddress, models.StateError},
 		models.StateAwaitingAddress:  {models.StateConfirming, models.StateError},
 		models.StateConfirming:       {models.StateProcessing, models.StateIdle, models.StateError},

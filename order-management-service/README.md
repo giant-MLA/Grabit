@@ -178,12 +178,15 @@ Environment-specific configurations can be activated using Spring profiles:
 
 ### Running the Service
 
-1. Start dependencies (PostgreSQL, Kafka, Redis) using Docker:
+**Option 1: With Kubernetes (Recommended)**
+
+1. Deploy infrastructure using the root deployment script:
    ```bash
-   docker-compose up -d
+   cd ..
+   ./deploy.sh
    ```
 
-2. Run the service:
+2. Run the service locally (connects to K8s infrastructure):
    ```bash
    mvn spring-boot:run
    ```
@@ -191,6 +194,24 @@ Environment-specific configurations can be activated using Spring profiles:
    Or with a specific profile:
    ```bash
    mvn spring-boot:run -Dspring-boot.run.profiles=dev
+   ```
+
+**Option 2: Standalone for Development**
+
+1. Start dependencies (PostgreSQL, Kafka, Redis) using Podman:
+   ```bash
+   # Start PostgreSQL
+   podman run -d --name postgres -e POSTGRES_PASSWORD=admin -p 5432:5432 postgres:15
+   
+   # Start Redis
+   podman run -d --name redis -p 6379:6379 redis:7
+   
+   # Start Kafka (requires more setup - see root README)
+   ```
+
+2. Run the service:
+   ```bash
+   mvn spring-boot:run
    ```
 
 3. The service will be available at `http://localhost:8085`

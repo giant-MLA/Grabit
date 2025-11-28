@@ -32,12 +32,14 @@ type CreateOrderByProductRequest struct {
 }
 
 type OrderResponse struct {
-	OrderID    string  `json:"orderId"`
-	BuyerID    string  `json:"buyerId"`
-	SellerID   string  `json:"sellerId"`
-	Amount     float64 `json:"amount"`
-	Status     string  `json:"status"`
-	QrCodeData string  `json:"qrCodeData"`
+	OrderID         string  `json:"orderId"`
+	BuyerID         string  `json:"buyerId"`
+	SellerID        string  `json:"sellerId"`
+	Amount          float64 `json:"amount"`
+	Status          string  `json:"status"`
+	PaymentStatus   string  `json:"paymentStatus"`
+	DeliveryDetails string  `json:"deliveryDetails"`
+	QrCodeData      string  `json:"qrCodeData"`
 }
 
 func NewOrderClient(baseURL string) *OrderClient {
@@ -103,4 +105,61 @@ func (oc *OrderClient) CreateOrderByProduct(req CreateOrderByProductRequest) (*O
 	}
 
 	return &orderResp, nil
+}
+
+func (oc *OrderClient) CreateOrderFromCart(req map[string]interface{}) (*OrderResponse, error) {
+	jsonData, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	url := fmt.Sprintf("%s/api/orders/cart", oc.baseURL)
+
+	httpReq, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := oc.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create order from cart: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("cart order creation failed with status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var orderResp OrderResponse
+	if err := json.NewDecoder(resp.Body).Decode(&orderResp); err != nil {
+		return nil, fmt.Errorf("failed to decode order response: %w", err)
+	}
+
+	return &orderResp, nil
+}
+
+func (oc *OrderClient) GetOrder(orderID string) (*OrderResponse, error) {
+	url := fmt.Sprintf("%s/api/orders/%s", oc.baseURL, orderID)
+
+	resp, err := oc.client.Get(url)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get order: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("get order failed with status %d", resp.StatusCode)
+	}
+
+	var apiResp struct {
+		Data OrderResponse `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
+		return nil, fmt.Errorf("failed to decode order response: %w", err)
+	}
+
+	return &apiResp.Data, nil
 }

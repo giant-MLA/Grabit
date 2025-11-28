@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS order_management.products (
     name VARCHAR(255) NOT NULL,
     description TEXT,
     price DECIMAL(19, 2) NOT NULL,
-    currency_code VARCHAR(3) DEFAULT 'KES',
+    currency_code VARCHAR(3) DEFAULT 'TZS',
     category VARCHAR(100),
     stock_quantity INTEGER DEFAULT 0,
     sku VARCHAR(100),

@@ -29,7 +29,7 @@ public class ProductService {
         product.setName(request.getName());
         product.setDescription(request.getDescription());
         product.setPrice(request.getPrice());
-        product.setCurrencyCode(request.getCurrencyCode() != null ? request.getCurrencyCode() : "KES");
+        product.setCurrencyCode(request.getCurrencyCode() != null ? request.getCurrencyCode() : "TZS");
         product.setCategory(request.getCategory());
         product.setStockQuantity(request.getStockQuantity() != null ? request.getStockQuantity() : 0);
         product.setSku(request.getSku());

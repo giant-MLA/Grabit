@@ -25,7 +25,7 @@ public class Product {
     private BigDecimal price;
 
     @Column(name = "currency_code")
-    private String currencyCode = "KES";
+    private String currencyCode = "TZS";
 
     @Column(name = "category")
     private String category;

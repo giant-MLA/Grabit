@@ -21,27 +21,36 @@ const (
 )
 
 type ConversationSession struct {
-	ID        string            `gorm:"primaryKey;type:uuid;default:gen_random_uuid()" json:"id"`
-	UserID    string            `gorm:"not null;index" json:"user_id"` // Phone number
-	State     ConversationState `gorm:"not null;index" json:"state"`
-	OrderData string            `gorm:"type:jsonb" json:"order_data"` // JSON with collected data
-	CreatedAt time.Time         `gorm:"autoCreateTime" json:"created_at"`
-	UpdatedAt time.Time         `gorm:"autoUpdateTime" json:"updated_at"`
-	ExpiresAt time.Time         `json:"expires_at"`
-	DeletedAt gorm.DeletedAt    `gorm:"index" json:"-"`
+	ID              string            `gorm:"primaryKey;type:uuid;default:gen_random_uuid()" json:"id"`
+	UserID          string            `gorm:"not null;index" json:"user_id"` // Phone number
+	State           ConversationState `gorm:"not null;index" json:"state"`
+	OrderData       string            `gorm:"type:jsonb" json:"order_data"` // JSON with collected data
+	CreatedAt       time.Time         `gorm:"autoCreateTime" json:"created_at"`
+	UpdatedAt       time.Time         `gorm:"autoUpdateTime" json:"updated_at"`
+	ExpiresAt       time.Time         `json:"expires_at"`
+	DeletedAt       gorm.DeletedAt    `gorm:"index" json:"-"`
+	OrderDataStruct *OrderData        `gorm:"-" json:"-"` // Helper field for easier manipulation, not persisted
 }
 
 type OrderData struct {
-	ProductID    string  `json:"product_id"`
-	ProductName  string  `json:"product_name"`
-	Price        float64 `json:"price"`
-	SellerID     string  `json:"seller_id"`
-	Quantity     int     `json:"quantity"`
-	Phone        string  `json:"phone"`
-	Address      string  `json:"address"`
-	BuyerID      string  `json:"buyer_id"`
-	PlatformID   string  `json:"platform_id"`
-	CurrencyCode string  `json:"currency_code"`
+	ProductID    string     `json:"product_id"`
+	ProductName  string     `json:"product_name"`
+	Price        float64    `json:"price"`
+	SellerID     string     `json:"seller_id"`
+	Quantity     int        `json:"quantity"`
+	Phone        string     `json:"phone"`
+	Address      string     `json:"address"`
+	BuyerID      string     `json:"buyer_id"`
+	PlatformID   string     `json:"platform_id"`
+	CurrencyCode string     `json:"currency_code"`
+	Cart         []CartItem `json:"cart"`
+}
+
+type CartItem struct {
+	ProductID   string  `json:"product_id"`
+	ProductName string  `json:"product_name"`
+	Price       float64 `json:"price"`
+	Quantity    int     `json:"quantity"`
 }
 
 type MessageLog struct {

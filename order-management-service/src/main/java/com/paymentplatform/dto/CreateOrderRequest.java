@@ -29,17 +29,24 @@ public class CreateOrderRequest {
 
     private  String currencyCode = "TZS";
 
+    private String deliveryAddress;
+
+    private String contactPhone;
+
     // Constructors
     public CreateOrderRequest() {}
     
     public CreateOrderRequest(String buyerId, String sellerId, String platformId, 
-                             BigDecimal amount,BigDecimal transactionFee,String productDetails ) {
+                             BigDecimal amount,BigDecimal transactionFee,String productDetails,
+                             String deliveryAddress, String contactPhone ) {
         this.buyerId = buyerId;
         this.sellerId = sellerId;
         this.platformId = platformId;
         this.amount = amount;
         this.transactionFee = transactionFee;
         this.productDetails = productDetails;
+        this.deliveryAddress = deliveryAddress;
+        this.contactPhone = contactPhone;
     }
     
     // Getters and Setters
@@ -68,4 +75,22 @@ public class CreateOrderRequest {
 
     public BigDecimal getTransactionFee() { return transactionFee; }
     public void setTransactionFee(BigDecimal transactionFee) { this.transactionFee = transactionFee;}
+
+    public void setDeliveryAddress(String deliveryAddress) {
+        this.deliveryAddress = deliveryAddress;
+
+    }
+    
+    public String getDeliveryAddress() {
+        return deliveryAddress;
+    }
+
+    public void setContactPhone(String contactPhone) {
+
+        this.contactPhone = contactPhone;
+    }
+    
+    public String getContactPhone() {
+        return contactPhone;
+    }
 }

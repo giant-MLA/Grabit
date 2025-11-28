@@ -70,7 +70,7 @@ Bot: 👋 Welcome! I can help you place an order.
 
 Customer: iPhone 15
 Bot: ✅ Product: iPhone 15 Pro
-     💰 Price: 120000.00 KES
+     💰 Price: 120000.00 TZS
      How many would you like to order?
 
 Customer: 2
@@ -85,8 +85,8 @@ Customer: 123 Kimathi Street, Nairobi
 Bot: 📋 *Order Summary*
      Product: iPhone 15 Pro
      Quantity: 2
-     Unit Price: 120000.00 KES
-     Total: 240000.00 KES
+     Unit Price: 120000.00 TZS
+     Total: 240000.00 TZS
      Phone: +254712345678
      Address: 123 Kimathi Street, Nairobi
      
@@ -95,7 +95,7 @@ Bot: 📋 *Order Summary*
 Customer: YES
 Bot: ✅ Order created successfully!
      Order ID: ORD-12345
-     Total: 240000.00 KES
+     Total: 240000.00 TZS
      
      The seller will receive a payment QR code shortly.
 ```

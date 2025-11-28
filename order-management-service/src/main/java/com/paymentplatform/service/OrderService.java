@@ -128,7 +128,7 @@ public class OrderService {
         paymentTransactionRepository.save(reserveTx);
 
         order.setTransactionId(reserveTx.getTransactionId());
-        order.setQrCodeData(paymentResponse.getQrCode()); // Store the QR code from payment service
+        order.setQrCodeData(paymentResponse.getQrCode());
         stateMachine.transition(order, OrderStatus.PAYMENT_RESERVED);
         order.setPaymentStatus(PaymentStatus.RESERVED);
         order = orderRepository.save(order);
@@ -139,56 +139,54 @@ public class OrderService {
         eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
                 order.getAmount(), order.getTransactionFee(), OrderStatus.PAYMENT_RESERVED));
 
-        DBOrderEvent dbEvent = new DBOrderEvent();
-        dbEvent.setOrderId(order.getOrderId());
-        dbEvent.setEventType("PAYMENT_RESERVED");
-        dbEvent.setEventData("{\"amount\": " + order.getAmount() + ", \"status\": \"PAYMENT_RESERVED\"}");
-        dbEvent.setAggregateVersion(order.getVersion());
-        dbEvent.setCorrelationId(UUID.randomUUID().toString());
-        orderEventRepository.save(dbEvent);
-
-        OrderNotification sellerNotif = new OrderNotification();
-        sellerNotif.setOrderId(order.getOrderId());
-        sellerNotif.setNotificationType("ORDER_CREATED");
-        sellerNotif.setRecipientType("SELLER");
-        sellerNotif.setRecipientId(order.getSellerId());
-        sellerNotif.setChannel("WHATSAPP");
-        sellerNotif.setMessage("New order received: " + order.getOrderId());
-        orderNotificationRepository.save(sellerNotif);
-
         return mapToOrderResponse(order);
     }
 
     @Transactional
     @PreAuthorize("hasRole('BUYER') and authentication.principal == #request.buyerId")
-    @NewSpan("create-order-by-product")
-    public OrderResponse createOrderByProduct(@Valid CreateOrderByProductRequest request) {
-        // Validate product
-        Product product = productRepository.findById(request.getProductId())
-                .orElseThrow(() -> new IllegalArgumentException("Product not found: " + request.getProductId()));
-
-        if (!product.getIsActive()) {
-            throw new IllegalArgumentException("Product is not active: " + product.getName());
+    @NewSpan("create-order-cart")
+    public OrderResponse createOrderFromCart(@Valid CreateOrderCartRequest request) {
+        if (request.getItems() == null || request.getItems().isEmpty()) {
+            throw new IllegalArgumentException("Cart cannot be empty");
         }
 
         // Validate buyer
         Users buyer = userRepository.findById(request.getBuyerId())
                 .orElseThrow(() -> new IllegalArgumentException("Buyer not found: " + request.getBuyerId()));
+        if (!buyer.getRoles().contains(Users.Role.BUYER)) {
+            throw new IllegalArgumentException("User is not a BUYER: " + request.getBuyerId());
+        }
 
-        // Calculate amounts
-        java.math.BigDecimal quantity = java.math.BigDecimal.valueOf(request.getQuantity());
-        java.math.BigDecimal amount = product.getPrice().multiply(quantity);
-        java.math.BigDecimal transactionFee = amount.multiply(java.math.BigDecimal.valueOf(0.02)); // 2% fee
+        // Validate items and calculate totals
+        String sellerId = null;
+        java.math.BigDecimal totalAmount = java.math.BigDecimal.ZERO;
+        java.math.BigDecimal totalFee;
 
-        // Create Order
+        for (CreateOrderCartRequest.CartItemDto item : request.getItems()) {
+            Product product = productRepository.findById(item.getProductId())
+                    .orElseThrow(() -> new IllegalArgumentException("Product not found: " + item.getProductId()));
+
+            if (sellerId == null) {
+                sellerId = product.getSellerId();
+            } else if (!sellerId.equals(product.getSellerId())) {
+                throw new IllegalArgumentException("Multi-seller orders not supported yet");
+            }
+
+            java.math.BigDecimal itemTotal = product.getPrice().multiply(new java.math.BigDecimal(item.getQuantity()));
+            totalAmount = totalAmount.add(itemTotal);
+        }
+
+        // Basic fee calculation
+        totalFee = totalAmount.multiply(new java.math.BigDecimal("0.02"));
+
         Order order = new Order();
         order.setOrderId(UUID.randomUUID().toString());
         order.setBuyerId(request.getBuyerId());
-        order.setSellerId(product.getSellerId());
+        order.setSellerId(sellerId);
         order.setPlatformId(request.getPlatformId());
-        order.setAmount(amount);
-        order.setTransactionFee(transactionFee);
-        order.setCurrencyCode(product.getCurrencyCode());
+        order.setAmount(totalAmount);
+        order.setTransactionFee(totalFee);
+        order.setCurrencyCode("TZS");
         order.setStatus(OrderStatus.CREATED);
         order.setPaymentStatus(PaymentStatus.PENDING);
         order.setContactPhone(request.getContactPhone());
@@ -196,22 +194,23 @@ public class OrderService {
 
         order = orderRepository.save(order);
 
-        // Create Order Item
-        OrderItem item = new OrderItem();
-        item.setOrderItemId(UUID.randomUUID().toString());
-        item.setOrderId(order.getOrderId());
-        item.setProductId(product.getProductId());
-        item.setProductName(product.getName());
-        item.setQuantity(request.getQuantity());
-        item.setUnitPrice(product.getPrice());
-        item.setTotalPrice(amount);
+        // Create Order Items
+        for (CreateOrderCartRequest.CartItemDto item : request.getItems()) {
+            Product product = productRepository.findById(item.getProductId()).get();
+            OrderItem orderItem = new OrderItem();
+            orderItem.setOrderId(order.getOrderId());
+            orderItem.setProductId(item.getProductId());
+            orderItem.setProductName(product.getName());
+            orderItem.setQuantity(item.getQuantity());
+            orderItem.setUnitPrice(product.getPrice());
+            orderItem.setTotalPrice(product.getPrice().multiply(new java.math.BigDecimal(item.getQuantity())));
+            orderItemRepository.save(orderItem);
+        }
 
-        orderItemRepository.save(item);
-
-        // Call Payment Gateway Service to reserve payment and get QR code
+        // Call Payment Gateway Service to reserve payment
         PaymentReservationRequest paymentRequest = new PaymentReservationRequest(
-                amount.doubleValue(),
-                transactionFee.doubleValue(),
+                totalAmount.doubleValue(),
+                totalFee.doubleValue(),
                 order.getOrderId());
 
         PaymentReservationResponse paymentResponse;
@@ -222,17 +221,15 @@ public class OrderService {
             throw new RuntimeException("Payment reservation failed: " + e.getMessage(), e);
         }
 
-        // Create Transaction Record
         PaymentTransaction reserveTx = new PaymentTransaction();
         reserveTx.setTransactionId(UUID.randomUUID().toString());
         reserveTx.setOrderId(order.getOrderId());
         reserveTx.setTransactionType("RESERVE");
-        reserveTx.setAmount(amount.add(transactionFee));
+        reserveTx.setAmount(totalAmount.add(totalFee));
         reserveTx.setCurrencyCode(order.getCurrencyCode());
         reserveTx.setStatus("RESERVED");
         paymentTransactionRepository.save(reserveTx);
 
-        // Update Order
         order.setTransactionId(reserveTx.getTransactionId());
         order.setQrCodeData(paymentResponse.getQrCode());
         stateMachine.transition(order, OrderStatus.PAYMENT_RESERVED);
@@ -242,38 +239,42 @@ public class OrderService {
         recordStatusChange(order.getOrderId(), OrderStatus.CREATED, OrderStatus.PAYMENT_RESERVED,
                 request.getBuyerId(), "Payment reserved", null);
 
-        // Publish Events
         eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
                 order.getAmount(), order.getTransactionFee(), OrderStatus.PAYMENT_RESERVED));
 
-        DBOrderEvent dbEvent = new DBOrderEvent();
-        dbEvent.setOrderId(order.getOrderId());
-        dbEvent.setEventType("PAYMENT_RESERVED");
-        dbEvent.setEventData("{\"amount\": " + order.getAmount() + ", \"status\": \"PAYMENT_RESERVED\"}");
-        dbEvent.setAggregateVersion(order.getVersion());
-        dbEvent.setCorrelationId(UUID.randomUUID().toString());
-        orderEventRepository.save(dbEvent);
-
-        // Return Response
         return mapToOrderResponse(order);
     }
 
     @Transactional
-    @PreAuthorize("hasRole('SELLER') and authentication.principal == #orderId.sellerId")
+    @PreAuthorize("hasRole('BUYER') and authentication.principal == #request.buyerId")
+    @NewSpan("create-order-product")
+    public OrderResponse createOrderByProduct(@Valid CreateOrderByProductRequest request) {
+        Product product = productRepository.findById(request.getProductId())
+                .orElseThrow(() -> new IllegalArgumentException("Product not found: " + request.getProductId()));
+
+        java.math.BigDecimal totalAmount = product.getPrice().multiply(new java.math.BigDecimal(request.getQuantity()));
+        java.math.BigDecimal totalFee = totalAmount.multiply(new java.math.BigDecimal("0.02"));
+
+        CreateOrderRequest orderRequest = new CreateOrderRequest();
+        orderRequest.setBuyerId(request.getBuyerId());
+        orderRequest.setSellerId(product.getSellerId());
+        orderRequest.setPlatformId(request.getPlatformId());
+        orderRequest.setAmount(totalAmount);
+        orderRequest.setTransactionFee(totalFee);
+        orderRequest.setCurrencyCode(product.getCurrencyCode());
+        orderRequest.setProductDetails(product.getName());
+        orderRequest.setContactPhone(request.getContactPhone());
+        orderRequest.setDeliveryAddress(request.getDeliveryAddress());
+
+        return createOrder(orderRequest);
+    }
+
+    @Transactional
+    @PreAuthorize("hasRole('BUYER') and authentication.principal == #orderId.buyerId")
     @NewSpan("update-delivery-details")
     public OrderResponse updateDeliveryDetails(String orderId, @Valid UpdateDeliveryDetailsRequest request) {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new OrderNotFoundException("Order not found: " + orderId));
-
-        if (!OrderStatus.PAYMENT_RESERVED.equals(order.getStatus())) {
-            throw new InvalidOrderStateException("Order must be in PAYMENT_RESERVED state, got: " + order.getStatus());
-        }
-        Order finalOrder = order;
-        Users seller = userRepository.findById(order.getSellerId())
-                .orElseThrow(() -> new IllegalArgumentException("Seller not found: " + finalOrder.getSellerId()));
-        if (!seller.getRoles().contains(Users.Role.SELLER)) {
-            throw new IllegalArgumentException("User is not a SELLER: " + order.getSellerId());
-        }
 
         order.setDeliveryAddress(request.getDeliveryAddress());
         order.setDeliveryCity(request.getDeliveryCity());
@@ -283,33 +284,16 @@ public class OrderService {
         order.setContactInfo(request.getContactInfo());
         order.setContactPhone(request.getContactPhone());
         order.setContactEmail(request.getContactEmail());
+        order.setDeliveryInstructions(request.getDeliveryInstructions());
 
-        DBOrderEvent dbEvent = new DBOrderEvent();
-        dbEvent.setOrderId(order.getOrderId());
-        dbEvent.setEventType("DELIVERY_DETAILS_UPDATED");
-        dbEvent.setEventData("{\"delivery_address\": \"" + request.getDeliveryAddress() + "\"}");
-        dbEvent.setAggregateVersion(order.getVersion());
-        dbEvent.setCorrelationId(UUID.randomUUID().toString());
-        orderEventRepository.save(dbEvent);
+        order = orderRepository.save(order);
 
-        eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
-                order.getAmount(), order.getTransactionFee(), OrderStatus.AWAITING_BUYER_CONFIRMATION));
-
-        OrderNotification buyerNotif = new OrderNotification();
-        buyerNotif.setOrderId(order.getOrderId());
-        buyerNotif.setNotificationType("DELIVERY_DETAILS_UPDATED");
-        buyerNotif.setRecipientType("BUYER");
-        buyerNotif.setRecipientId(order.getBuyerId());
-        buyerNotif.setChannel("WHATSAPP");
-        buyerNotif.setMessage("Delivery details updated for order: " + order.getOrderId());
-        orderNotificationRepository.save(buyerNotif);
+        recordStatusChange(order.getOrderId(), order.getStatus(), order.getStatus(),
+                order.getBuyerId(), "Delivery details updated", null);
 
         return mapToOrderResponse(order);
     }
 
-    @Transactional
-    @PreAuthorize("hasRole('BUYER') and authentication.principal == #orderId.buyerId")
-    @NewSpan("confirm-order")
     public OrderResponse confirmOrder(String orderId) {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new OrderNotFoundException("Order not found: " + orderId));
@@ -418,50 +402,19 @@ public class OrderService {
 
         redisTemplate.delete("qr:" + orderId);
 
-        PaymentTransaction releaseTx = new PaymentTransaction();
-        releaseTx.setTransactionId(UUID.randomUUID().toString());
-        releaseTx.setOrderId(order.getOrderId());
-        releaseTx.setTransactionType("RELEASE");
-        releaseTx.setAmount(order.getAmount());
-        releaseTx.setCurrencyCode(order.getCurrencyCode());
-        releaseTx.setStatus("PENDING");
-        paymentTransactionRepository.save(releaseTx);
-
-        order.setPaymentStatus(PaymentStatus.RELEASED);
-        order.setEscrowReleasedAt(ZonedDateTime.now());
         stateMachine.transition(order, OrderStatus.DELIVERED);
         order.setDeliveredAt(ZonedDateTime.now());
         order = orderRepository.save(order);
 
         recordStatusChange(order.getOrderId(), OrderStatus.QR_GENERATED, OrderStatus.DELIVERED,
-                order.getBuyerId(), "Order completed", null);
-
-        DBOrderEvent dbEvent = new DBOrderEvent();
-        dbEvent.setOrderId(order.getOrderId());
-        dbEvent.setEventType("DELIVERED");
-        dbEvent.setEventData("{\"payment_status\": \"RELEASED\"}");
-        dbEvent.setAggregateVersion(order.getVersion());
-        dbEvent.setCorrelationId(UUID.randomUUID().toString());
-        orderEventRepository.save(dbEvent);
+                order.getBuyerId(), "Order delivered", null);
 
         eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
                 order.getAmount(), order.getTransactionFee(), OrderStatus.DELIVERED));
 
-        OrderNotification sellerNotif = new OrderNotification();
-        sellerNotif.setOrderId(order.getOrderId());
-        sellerNotif.setNotificationType("ORDER_DELIVERED");
-        sellerNotif.setRecipientType("SELLER");
-        sellerNotif.setRecipientId(order.getSellerId());
-        sellerNotif.setChannel("WHATSAPP");
-        sellerNotif.setMessage("Order delivered and payment released: " + order.getOrderId());
-        orderNotificationRepository.save(sellerNotif);
-
         return mapToOrderResponse(order);
     }
 
-    @Transactional
-    @PreAuthorize("hasRole('BUYER') and authentication.principal == #orderId.buyerId")
-    @NewSpan("cancel-order")
     public OrderResponse cancelOrder(String orderId) {
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new OrderNotFoundException("Order not found: " + orderId));
