@@ -106,7 +106,7 @@ sequenceDiagram
 
 ### Running the Service
 
-1. **Start Kafka** (using Docker):
+1. **Start Kafka** (using Docker/Podman):
    ```bash
    # Windows
    scripts\start-kafka-docker.bat
@@ -124,6 +124,10 @@ sequenceDiagram
    ```bash
    ./payment-gateway-service
    ```
+
+## Deployment
+
+This service is part of the Grabit platform and is designed to be deployed via Kubernetes. Please refer to the [root README](../README.md#deployment) for full deployment instructions using the provided `deploy.sh` script.
 
 ## Project Structure
 

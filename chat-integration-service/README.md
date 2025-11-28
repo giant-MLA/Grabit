@@ -187,11 +187,20 @@ go build -o chat-integration-service .
 ./chat-integration-service
 ```
 
-### Docker
+### Docker / Podman
 ```bash
+# Using Podman
+podman build -f Dockerfile.chat-integration -t chat-integration-service .
+podman run -p 8085:8085 chat-integration-service
+
+# Using Docker
 docker build -f Dockerfile.chat-integration -t chat-integration-service .
 docker run -p 8085:8085 chat-integration-service
 ```
+
+## Deployment
+
+This service is part of the Grabit platform and is designed to be deployed via Kubernetes. Please refer to the [root README](../README.md#deployment) for full deployment instructions using the provided `deploy.sh` script.
 
 ## Testing Without WhatsApp
 

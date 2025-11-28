@@ -17,6 +17,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 
 import java.math.BigDecimal;
 import java.time.ZonedDateTime;
@@ -62,6 +63,9 @@ class OrderServiceTest {
     private RedisTemplate<String, Object> redisTemplate;
 
     @Mock
+    private ValueOperations<String, Object> valueOperations;
+
+    @Mock
     private Tracer tracer;
 
     @Mock
@@ -79,6 +83,7 @@ class OrderServiceTest {
     @BeforeEach
     void setUp() {
         MockitoAnnotations.openMocks(this);
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
     }
 
     @Test

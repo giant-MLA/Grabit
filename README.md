@@ -227,13 +227,18 @@ The Chat Integration Service enables real-time communication between buyers and 
 ## Prerequisites
 
 Before you begin, ensure you have the following installed:
-- Docker Desktop (v4.0+)
-- Docker Compose (v2.0+)
-- Java JDK 21 (for development)
-- Go 1.21+ (for development)
-- Python 3.11+ (for development)
-- Maven 3.9+ (for development)
-- Git
+- **Container Engine**: Podman (recommended) or Docker Desktop (v4.0+)
+- **Orchestration**: Kubernetes (via Minikube, Kind, or Podman Desktop's K8s)
+- **CLI Tools**:
+  - `kubectl` (Kubernetes CLI)
+  - `podman-compose` (if using Podman without K8s) or Docker Compose (v2.0+)
+- **Languages** (for local development):
+  - Java JDK 21
+  - Go 1.21+
+  - Python 3.11+
+- **Build Tools**:
+  - Maven 3.9+
+- **Version Control**: Git
 
 ## Getting Started
 
@@ -251,24 +256,56 @@ Before you begin, ensure you have the following installed:
 
 3. Build the services:
    ```bash
+   # Using Podman
+   ./build-images.sh
+   
+   # OR using Docker Compose
    docker-compose build
    ```
 
 4. Start the platform:
+   
+   **Option A: Kubernetes (Recommended)**
+   ```bash
+   ./deploy.sh
+   ```
+
+   **Option B: Docker Compose (Legacy)**
    ```bash
    docker-compose up -d
    ```
 
 5. Verify services are running:
    ```bash
+   kubectl get pods
+   # OR
    docker-compose ps
    ```
 
 ## Deployment
 
-### Local Development
+### Kubernetes Deployment (Recommended)
 
-For local development, use Docker Compose:
+The platform is designed to run on Kubernetes. We provide a convenience script to deploy all services and infrastructure:
+
+```bash
+./deploy.sh
+```
+
+This script will:
+1. Apply infrastructure manifests (Postgres, Redis, Kafka, Zipkin)
+2. Wait for infrastructure to be ready
+3. Apply service manifests (Microservices, Nginx)
+
+To tear down the deployment:
+```bash
+kubectl delete -f k8s/services/
+kubectl delete -f k8s/infra/
+```
+
+### Local Development with Docker Compose
+
+For quick local testing without Kubernetes, you can still use Docker Compose:
 
 ```bash
 # Start all services
@@ -283,12 +320,13 @@ docker-compose logs -f <service-name>
 
 ### Production Deployment
 
-For production deployment, consider:
-- Using Kubernetes for orchestration
-- Implementing proper load balancing
-- Setting up SSL/TLS certificates
-- Configuring backup and disaster recovery
-- Implementing monitoring and alerting
+For production deployment on a Kubernetes cluster:
+- Ensure you have a valid Ingress Controller configured
+- Update `k8s/services/configmap.yaml` with production values
+- Configure proper persistent volumes for databases
+- Set up SSL/TLS certificates (e.g., using cert-manager)
+- Configure backup and disaster recovery
+- Implement robust monitoring and alerting (Prometheus/Grafana)
 
 ## API Documentation
 

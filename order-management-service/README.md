@@ -217,7 +217,11 @@ mvn test -P test
 
 ## Deployment
 
-The service can be deployed in multiple environments:
+### Kubernetes (Recommended)
+
+This service is part of the Grabit platform and is designed to be deployed via Kubernetes. Please refer to the [root README](../README.md#deployment) for full deployment instructions using the provided `deploy.sh` script.
+
+### Manual / Local Deployment
 
 1. **Build the JAR**:
    ```bash
@@ -231,6 +235,11 @@ The service can be deployed in multiple environments:
 
 3. **Docker deployment**:
    ```bash
+   # Using Podman
+   podman build -t order-management-service -f Dockerfile.order-management .
+   podman run -p 8085:8085 order-management-service
+   
+   # Using Docker
    docker build -t order-management-service -f Dockerfile.order-management .
    docker run -p 8085:8085 order-management-service
    ```

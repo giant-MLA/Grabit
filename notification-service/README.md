@@ -234,11 +234,20 @@ go build -o notification-service .
 ./notification-service
 ```
 
-### Docker
+### Docker / Podman
 ```bash
+# Using Podman
+podman build -f Dockerfile.notification-service -t notification-service .
+podman run -p 8083:8083 notification-service
+
+# Using Docker
 docker build -f Dockerfile.notification-service -t notification-service .
 docker run -p 8083:8083 notification-service
 ```
+
+## Deployment
+
+This service is part of the Grabit platform and is designed to be deployed via Kubernetes. Please refer to the [root README](../README.md#deployment) for full deployment instructions using the provided `deploy.sh` script.
 
 ## Integration with Other Services
 
