@@ -220,7 +220,7 @@ def verify_signature(payload: dict) -> bool:
 def render_png(payload_str: str) -> str:
     qr = qrcode.QRCode(
         version=1,
-        error_correction=qrcode.constants.ERROR_CORRECT_LEVEL_H,
+        error_correction=qrcode.constants.ERROR_CORRECT_H,
         box_size=settings.qr_box_size,
         border=4,
     )
