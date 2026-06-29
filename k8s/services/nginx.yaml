@@ -4,29 +4,65 @@ metadata:
   name: nginx-config
 data:
   nginx.conf: |
-    events {
-        worker_connections 1024;
-    }
+    events { worker_connections 1024; }
     http {
+        upstream order-management         { server order-management:8083; }
+        upstream payment-gateway          { server payment-gateway:8080; }
+        upstream qr-code-service          { server qr-code-service:8000; }
+        upstream notification-service     { server notification-service:8083; }
+        upstream chat-integration-service { server chat-integration-service:8085; }
+
         server {
             listen 80;
-            location /api/orders {
-                proxy_pass http://order-management:8083;
+
+            location /api/orders/ {
+                proxy_pass http://order-management;
+                proxy_http_version 1.1;
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+                proxy_set_header X-Forwarded-Proto $scheme;
             }
-            location /api/payments {
-                proxy_pass http://payment-gateway:8080;
+            location /api/products/ {
+                proxy_pass http://order-management;
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
             }
-            location /api/qr {
-                proxy_pass http://qr-code-service:8000;
+            location /api/payments/ {
+                proxy_pass http://payment-gateway;
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
             }
-            location /api/notifications {
-                proxy_pass http://notification-service:8083;
+            location /api/qr/ {
+                proxy_pass http://qr-code-service;
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
             }
-            location /api/chat {
+            location /api/notifications/ {
+                proxy_pass http://notification-service;
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+            }
+            location /api/templates/ {
+                proxy_pass http://notification-service;
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+            }
+            location /api/chat/ {
+                proxy_pass http://chat-integration-service;
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+            }
+            location /ws/ {
                 proxy_pass http://chat-integration-service:8085;
                 proxy_http_version 1.1;
                 proxy_set_header Upgrade $http_upgrade;
                 proxy_set_header Connection "Upgrade";
+                proxy_read_timeout 86400;
+            }
+            location /healthz {
+                return 200 'ok';
+                add_header Content-Type text/plain;
             }
         }
     }
@@ -35,6 +71,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: nginx
+  labels:
+    app: nginx
 spec:
   replicas: 1
   selector:
@@ -44,16 +82,36 @@ spec:
     metadata:
       labels:
         app: nginx
+        app.kubernetes.io/component: gateway
+        app.kubernetes.io/part-of: grabit
     spec:
       containers:
       - name: nginx
-        image: nginx:latest
+        image: nginx:1.27-alpine
         ports:
         - containerPort: 80
+          name: http
         volumeMounts:
         - name: config
           mountPath: /etc/nginx/nginx.conf
           subPath: nginx.conf
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 128Mi
       volumes:
       - name: config
         configMap:
@@ -63,10 +121,33 @@ apiVersion: v1
 kind: Service
 metadata:
   name: nginx
+  labels:
+    app: nginx
 spec:
   type: NodePort
   ports:
   - port: 80
+    targetPort: http
     nodePort: 30080
+    name: http
   selector:
     app: nginx
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: grabit
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  rules:
+  - http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: nginx
+            port:
+              number: 80

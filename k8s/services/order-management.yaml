@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: order-management
+  labels:
+    app: order-management
 spec:
   replicas: 1
   selector:
@@ -11,17 +13,20 @@ spec:
     metadata:
       labels:
         app: order-management
+        app.kubernetes.io/component: backend
+        app.kubernetes.io/part-of: grabit
     spec:
       containers:
       - name: order-management
         image: order-management:latest
-        imagePullPolicy: Never
+        imagePullPolicy: IfNotPresent
         env:
         - name: SPRING_DATASOURCE_URL
           valueFrom:
             configMapKeyRef:
               name: env-config
               key: SPRINGBOOT_DB_URL
+              optional: false
         - name: SPRING_DATASOURCE_USERNAME
           valueFrom:
             configMapKeyRef:
@@ -45,15 +50,49 @@ spec:
           value: "classpath:db/migration"
         - name: SPRING_FLYWAY_SCHEMAS
           value: "order_management"
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: payment-platform-secrets
+              key: JWT_SECRET
         ports:
-        - containerPort: 8083
+        - containerPort: 8085
+          name: http
+        startupProbe:
+          httpGet:
+            path: /actuator/health
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          failureThreshold: 12
+        livenessProbe:
+          httpGet:
+            path: /actuator/health/liveness
+            port: http
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /actuator/health/readiness
+            port: http
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 200m
+            memory: 512Mi
+          limits:
+            cpu: 1000m
+            memory: 1Gi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: order-management
+  labels:
+    app: order-management
 spec:
   ports:
   - port: 8083
+    targetPort: http
+    name: http
   selector:
     app: order-management

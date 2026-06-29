@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: notification-service
+  labels:
+    app: notification-service
 spec:
   replicas: 1
   selector:
@@ -11,11 +13,13 @@ spec:
     metadata:
       labels:
         app: notification-service
+        app.kubernetes.io/component: backend
+        app.kubernetes.io/part-of: grabit
     spec:
       containers:
       - name: notification-service
         image: notification-service:latest
-        imagePullPolicy: Never
+        imagePullPolicy: IfNotPresent
         env:
         - name: DB_SOURCE
           valueFrom:
@@ -29,15 +33,83 @@ spec:
             configMapKeyRef:
               name: env-config
               key: KAFKA_BROKERS
+        - name: WHATSAPP_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: payment-platform-secrets
+              key: WHATSAPP_API_KEY
+              optional: true
+        - name: WHATSAPP_PHONE_ID
+          valueFrom:
+            secretKeyRef:
+              name: payment-platform-secrets
+              key: WHATSAPP_PHONE_ID
+              optional: true
+        - name: WHATSAPP_WEBHOOK_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: payment-platform-secrets
+              key: WHATSAPP_WEBHOOK_TOKEN
+        - name: TWILIO_ACCOUNT_SID
+          valueFrom:
+            secretKeyRef:
+              name: payment-platform-secrets
+              key: TWILIO_ACCOUNT_SID
+              optional: true
+        - name: TWILIO_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: payment-platform-secrets
+              key: TWILIO_AUTH_TOKEN
+              optional: true
+        - name: TWILIO_PHONE_NUMBER
+          valueFrom:
+            secretKeyRef:
+              name: payment-platform-secrets
+              key: TWILIO_PHONE_NUMBER
+              optional: true
+        - name: SENDGRID_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: payment-platform-secrets
+              key: SENDGRID_API_KEY
+              optional: true
+        - name: SENDGRID_FROM_EMAIL
+          valueFrom:
+            secretKeyRef:
+              name: payment-platform-secrets
+              key: SENDGRID_FROM_EMAIL
         ports:
         - containerPort: 8083
+          name: http
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: notification-service
+  labels:
+    app: notification-service
 spec:
   ports:
   - port: 8083
+    targetPort: http
+    name: http
   selector:
     app: notification-service

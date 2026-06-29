@@ -1,0 +1,13 @@
+# Initialise per-service databases when the StatefulSet's volume is empty.
+# Loaded by the postgres container via the /docker-entrypoint-initdb.d mount.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-script
+data:
+  init.sql: |
+    CREATE DATABASE order_service_db;
+    CREATE DATABASE payment_service_db;
+    CREATE DATABASE qr_code_service_db;
+    CREATE DATABASE notification_service_db;
+    CREATE DATABASE chat_service_db;

@@ -3,15 +3,32 @@ kind: ConfigMap
 metadata:
   name: env-config
 data:
+  # Shared PostgreSQL
   DB_USER: "postgres"
   DB_PASS: "admin"
   POSTGRES_DB: "order_service_db"
+
+  # Kafka
   KAFKA_BROKERS: "kafka:29092"
   SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
-  SPRINGBOOT_DB_URL: "jdbc:postgresql://postgres:5432/order_service_db"
+
+  # Redis
+  REDIS_HOSTS: "redis:6379"
+
+  # Spring Boot datasource
+  SPRINGBOOT_DB_URL: "jdbc:postgresql://postgres:5432/order_service_db?currentSchema=order_management"
   SPRINGBOOT_DB_USERNAME: "postgres"
   SPRINGBOOT_DB_PASSWORD: "admin"
+
+  # Per-service DSNs (each Go service uses its own database in the same Postgres instance)
   DB_SOURCE_PAYMENT: "host=postgres port=5432 user=postgres password=admin dbname=payment_service_db sslmode=disable"
   DB_SOURCE_NOTIFICATION: "host=postgres port=5432 user=postgres password=admin dbname=notification_service_db sslmode=disable"
   DB_SOURCE_CHAT: "host=postgres port=5432 user=postgres password=admin dbname=chat_service_db sslmode=disable"
-  REDIS_HOSTS: "redis"
+
+  # QR + auth shared secrets (override via Secret / sealed-secrets in production)
+  QR_CODE_SERVICE_URL: "http://qr-code-service:8000"
+  QR_HMAC_SECRET: "change-me-shared-with-qr-service"
+  JWT_SECRET: "change-me-jwt-32byte-secret"
+  HMAC_SECRET: "change-me-hmac-32byte-secret"
+  DEFAULT_PLATFORM_ID: "platform-001"
+  ORDER_SERVICE_URL: "http://order-management:8083"

@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: qr-code-service
+  labels:
+    app: qr-code-service
 spec:
   replicas: 1
   selector:
@@ -11,26 +13,62 @@ spec:
     metadata:
       labels:
         app: qr-code-service
+        app.kubernetes.io/component: backend
+        app.kubernetes.io/part-of: grabit
     spec:
       containers:
       - name: qr-code-service
         image: qr-code-service:latest
-        imagePullPolicy: Never
+        imagePullPolicy: IfNotPresent
         env:
         - name: KAFKA_BROKERS
           valueFrom:
             configMapKeyRef:
               name: env-config
               key: KAFKA_BROKERS
+        - name: REDIS_HOST
+          valueFrom:
+            configMapKeyRef:
+              name: env-config
+              key: REDIS_HOSTS
+        - name: DATABASE_URL
+          value: "postgresql://postgres:admin@postgres:5432/qr_code_service_db"
+        - name: HMAC_SECRET
+          valueFrom:
+            configMapKeyRef:
+              name: env-config
+              key: QR_HMAC_SECRET
         ports:
         - containerPort: 8000
+          name: http
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: qr-code-service
+  labels:
+    app: qr-code-service
 spec:
   ports:
   - port: 8000
+    targetPort: http
+    name: http
   selector:
     app: qr-code-service

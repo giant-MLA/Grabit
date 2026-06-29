@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: chat-integration-service
+  labels:
+    app: chat-integration-service
 spec:
   replicas: 1
   selector:
@@ -11,11 +13,13 @@ spec:
     metadata:
       labels:
         app: chat-integration-service
+        app.kubernetes.io/component: backend
+        app.kubernetes.io/part-of: grabit
     spec:
       containers:
       - name: chat-integration-service
         image: chat-integration-service:latest
-        imagePullPolicy: Never
+        imagePullPolicy: IfNotPresent
         env:
         - name: DB_SOURCE
           valueFrom:
@@ -30,16 +34,51 @@ spec:
               name: env-config
               key: KAFKA_BROKERS
         - name: ORDER_SERVICE_URL
-          value: "http://order-management:8083"
+          valueFrom:
+            configMapKeyRef:
+              name: env-config
+              key: ORDER_SERVICE_URL
+        - name: DEFAULT_PLATFORM_ID
+          valueFrom:
+            configMapKeyRef:
+              name: env-config
+              key: DEFAULT_PLATFORM_ID
+        - name: WHATSAPP_WEBHOOK_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: payment-platform-secrets
+              key: WHATSAPP_WEBHOOK_TOKEN
         ports:
         - containerPort: 8085
+          name: http
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: chat-integration-service
+  labels:
+    app: chat-integration-service
 spec:
   ports:
   - port: 8085
+    targetPort: http
+    name: http
   selector:
     app: chat-integration-service

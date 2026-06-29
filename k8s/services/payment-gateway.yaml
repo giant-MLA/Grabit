@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: payment-gateway
+  labels:
+    app: payment-gateway
 spec:
   replicas: 1
   selector:
@@ -11,11 +13,13 @@ spec:
     metadata:
       labels:
         app: payment-gateway
+        app.kubernetes.io/component: backend
+        app.kubernetes.io/part-of: grabit
     spec:
       containers:
       - name: payment-gateway
         image: payment-gateway:latest
-        imagePullPolicy: Never
+        imagePullPolicy: IfNotPresent
         env:
         - name: DB_SOURCE
           valueFrom:
@@ -29,15 +33,47 @@ spec:
             configMapKeyRef:
               name: env-config
               key: KAFKA_BROKERS
+        - name: QR_CODE_SERVICE_URL
+          valueFrom:
+            configMapKeyRef:
+              name: env-config
+              key: QR_CODE_SERVICE_URL
+        - name: HMAC_SECRET
+          valueFrom:
+            configMapKeyRef:
+              name: env-config
+              key: HMAC_SECRET
         ports:
         - containerPort: 8080
+          name: http
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: payment-gateway
+  labels:
+    app: payment-gateway
 spec:
   ports:
   - port: 8080
+    targetPort: http
+    name: http
   selector:
     app: payment-gateway
