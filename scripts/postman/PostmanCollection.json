@@ -1,0 +1,39 @@
+{
+  "info": {
+    "name": "Grabit Payment Platform",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Happy-path + edge-case REST client for every service."
+  },
+  "item": [
+    { "name": "Auth: Buyer Token",
+      "request": { "method": "POST", "header": [{"key":"Content-Type","value":"application/json"}],
+        "body": {"mode":"raw","raw":"{\"userId\":\"buyer1\",\"roles\":[\"BUYER\"],\"ttlSeconds\":3600}"},
+        "url": { "raw": "http://localhost:8085/auth/dev-token", "host":["http://localhost"], "port":"8085", "path":["auth","dev-token"]}}},
+    { "name": "Orders: Create",
+      "request": { "method": "POST", "header": [
+        {"key":"Content-Type","value":"application/json"},
+        {"key":"Idempotency-Key","value":"ord-{{$timestamp}}"}],
+        "body": {"mode":"raw","raw":"{\n  \"buyerId\":\"buyer1\",\"sellerId\":\"seller1\",\"platformId\":\"platform-001\",\"amount\":12.5,\"transactionFee\":0.25,\"currencyCode\":\"USD\"\n}"},
+        "url": { "raw":"http://localhost:8085/api/orders" } } },
+    { "name": "Orders: Get", "request": { "method":"GET", "url": { "raw":"http://localhost:8085/api/orders/{{orderId}}" } } },
+    { "name": "Orders: Confirm", "request": { "method":"POST", "url": { "raw":"http://localhost:8085/api/orders/{{orderId}}/confirm" } } },
+    { "name": "Orders: Complete", "request": { "method":"POST", "url": { "raw":"http://localhost:8085/api/orders/{{orderId}}/complete?qrCode={{qrPayload}}" } } },
+    { "name": "Orders: Cancel", "request": { "method":"POST", "url": { "raw":"http://localhost:8085/api/orders/{{orderId}}/cancel" } } },
+    { "name": "Products: List", "request": { "method":"GET", "url": { "raw":"http://localhost:8085/api/products" } } },
+    { "name": "Products: Search", "request": { "method":"GET", "url": { "raw":"http://localhost:8085/api/products/search?q=Coffee","query":[{"key":"q","value":"Coffee"}] } } },
+    { "name": "QR: Generate", "request": { "method":"POST", "header": [{"key":"Content-Type","value":"application/json"}],
+        "body": {"mode":"raw","raw":"{\n  \"orderId\":\"ord-123\",\n  \"amount\":\"12.5\"\n}"},
+        "url": { "raw":"http://localhost:8000/generate-qr" } } },
+    { "name": "QR: Validate", "request": { "method":"POST", "header": [{"key":"Content-Type","value":"application/json"}],
+        "body": {"mode":"raw","raw":"{\n  \"payload\":\"{{qrPayload}}\",\n  \"orderId\":\"ord-123\"\n}"},
+        "url": { "raw":"http://localhost:8000/validate-qr" } } },
+    { "name": "Payments: Create wallet", "request": { "method":"POST", "url": { "raw":"http://localhost:8082/wallets/buyer1" } } },
+    { "name": "Payments: Get wallet", "request": { "method":"GET", "url": { "raw":"http://localhost:8082/wallets/buyer1" } } },
+    { "name": "Notifications: Send", "request": { "method":"POST", "header": [{"key":"Content-Type","value":"application/json"}],
+        "body": {"mode":"raw","raw":"{\n  \"recipient_id\":\"buyer1\",\n  \"recipient_type\":\"BUYER\",\n  \"channel\":\"EMAIL\",\n  \"subject\":\"Order update\",\n  \"message\":\"Your order moved to CONFIRMED\",\n  \"recipient\":\"buyer1@example.com\"\n}"},
+        "url": { "raw":"http://localhost:8084/notifications" } } },
+    { "name": "Chat: Mock message", "request": { "method":"POST", "header": [{"key":"Content-Type","value":"application/json"}],
+        "body": {"mode":"raw","raw":"{\n  \"user_id\":\"buyer1\",\n  \"message\":\"iPhone\"\n}"},
+        "url": { "raw":"http://localhost:8086/api/mock/message" } } }
+  ]
+}

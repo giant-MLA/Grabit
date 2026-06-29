@@ -1,422 +1,235 @@
 # Grabit Payment Platform
 
-A comprehensive payment platform system built with microservices architecture, designed to handle secure payment processing, order management, and QR code generation for seamless transactions.
+A comprehensive payment platform built with a microservices architecture, designed to handle
+secure payment processing, order management, and QR code generation for seamless transactions.
+
+> **Status**: revamp complete. Every service has been re-wired, the security model is now real,
+> Kafka topics are consistent, the payment-gateway escrow math is correct, and CI + runbook are in place.
+> See [`RUNBOOK.md`](RUNBOOK.md) for day-2 ops.
 
 ## Table of Contents
 
 - [Overview](#overview)
 - [System Architecture](#system-architecture)
 - [Services](#services)
-  - [Order Management Service](#order-management-service)
-  - [Payment Gateway Service](#payment-gateway-service)
-  - [QR Code Service](#qr-code-service)
-  - [Notification Service](#notification-service)
-  - [Chat Integration Service](#chat-integration-service)
-- [Technologies Used](#technologies-used)
-- [Prerequisites](#prerequisites)
-- [Getting Started](#getting-started)
+- [Quick Start](#quick-start)
+- [Kafka Topics](#kafka-topics)
+- [Configuration](#configuration)
+- [Testing](#testing)
 - [Deployment](#deployment)
-- [API Documentation](#api-documentation)
-- [Monitoring and Logging](#monitoring-and-logging)
 - [Security](#security)
-- [Database Schema](#database-schema)
-- [Event Flow](#event-flow)
-- [Contributing](#contributing)
-- [License](#license)
+- [What Changed in this Revamp](#what-changed-in-this-revamp)
 
 ## Overview
 
-The Grabit Payment Platform is a robust, scalable payment processing solution that facilitates secure transactions between buyers and sellers. The platform provides a complete ecosystem for managing orders, processing payments, generating QR codes for easy payment confirmation, and ensuring secure fund transfers.
+The Grabit Payment Platform is a robust, scalable payment processing solution that facilitates
+secure transactions between buyers and sellers. Key features include:
 
-Key features include:
-- Secure escrow-based payment processing
+- Secure escrow-based payment processing (decimal-exact)
 - Real-time order tracking and management
-- QR code generation for simplified payment confirmation
-- Event-driven architecture for scalability
+- HMAC-signed, single-use QR code generation
+- Event-driven architecture with a single source of truth for Kafka topic names
 - Comprehensive audit trails for compliance
-- Multi-channel notifications (WhatsApp, Telegram, SMS, Email)
-- Live chat integration for buyer-seller communication
-- RESTful APIs for easy integration
+- Multi-channel notifications (WhatsApp, Telegram, SMS, Email) with retry semantics
+- WebSocket-based chat integration with JWT authentication
+- RESTful APIs with idempotency-key support
 
 ## System Architecture
-
-The platform follows a microservices architecture pattern with event-driven communication between services:
 
 ```mermaid
 graph LR
     subgraph Clients
-        A[Buyer Client] -->|POST /api/orders| B[API Gateway]
+        A[Buyer Client] -->|POST /api/orders| B[Nginx API Gateway :80]
         C[Seller Client] -->|PUT /api/orders/:id/delivery| B
     end
 
-    subgraph Order Management [Order Mgmt<br>Java, Spring Boot]
+    subgraph Order Management [Order Mgmt · Java 21, Spring Boot 3]
         B -->|REST| D[OrderController]
         D --> E[OrderService]
-        E -->|JPA| F[(PostgreSQL)]
+        E -->|JPA| F[(PostgreSQL<br>order_service_db)]
         E -->|Cache| G[(Redis)]
-        E -->|Events| H[(Kafka)]
-        E -->|Tracing| I[(Zipkin)]
-        E -->|Users| J[UserRepo]
-        J -->|JPA| F
+        E -->|Kafka| H[(Kafka)]
+        E -->|Feign| K[Payment Gateway]
+        E -->|Feign| QR[QR Code Service]
     end
 
-    subgraph Payment Gateway [Payment Gateway<br>Go, Gin]
-        H -->|OrderEvent| K[PaymentService]
-        K -->|GORM| F
-        K -->|Events| L[(Kafka)]
+    subgraph Payment Gateway [Payment Gateway · Go]
+        K -->|HTTP| P[TransactionService]
+        P -->|GORM| F2[(PostgreSQL<br>payment_service_db)]
+        K -->|Kafka| H
     end
 
-    subgraph QR Code [QR Code<br>Python, FastAPI]
-        H -->|OrderEvent| M[QrService]
-        M -->|Cache| G
-        M -->|Validate| E
-        M -->|Events| N[(Kafka)]
+    subgraph QR Code [QR Code Service · Python/FastAPI]
+        QR -->|HMAC signed| M[POST /generate-qr]
+        QR -->|Validate| N[POST /validate-qr]
+        QR -->|GORM| F3[(PostgreSQL<br>qr_code_service_db)]
+        QR -->|Cache| G
+        QR -->|Kafka| H
     end
 
-    subgraph Notification [Notification<br>Go, Gin]
-        H -->|OrderEvent| O[NotificationService]
-        O -->|GORM| F
-        O -->|DMs| P[WhatsApp API]
-        O -->|Fallback| Q[SMS/Email]
+    subgraph Notification [Notification Service · Go]
+        NS[Kafka consumer<br>order-events → emails/DM]
+        NS -->|GORM| F4[(PostgreSQL<br>notification_service_db)]
+        NS -->|SendGrid/Twilio/Meta| EXT[External Providers]
     end
 
-    subgraph Chat Integration [Chat Integration<br>Python, FastAPI]
-        H -->|OrderEvent| R[ChatService]
-        R -->|WebSocket| A
-        R -->|WebSocket| C
-        R -->|DMs| P
-        R -->|DMs| S[Telegram API]
-        R -->|History| F
+    subgraph Chat Integration [Chat Integration · Go]
+        CH[WebSocket `/ws/:userId`] -->|gRPC/REST| D
+        CH -->|gRPC/REST| QR
+        CH -->|GORM| F5[(PostgreSQL<br>chat_service_db)]
     end
 
-    subgraph External Systems
-        P -->|DMs| A
-        P -->|DMs| C
-        S -->|DMs| A
-        S -->|DMs| C
-    end
-
-    subgraph Observability
-        D -->|Tracing| I
-        K -->|Tracing| I
-        M -->|Tracing| I
-        O -->|Tracing| I
-        R -->|Tracing| I
-    end
-
-    F -->|Tables: users, orders,<br>qr_codes, notifications| E
-    F -->|Schema| K
-    F -->|Schema| O
-    F -->|Schema| R
-    G -->|Cache| M
-    G -->|Cache| E
+    H -->|payment-events| D
+    H -->|order-events| NS
+    H -->|order-events| P
+    H -->|order-events| QR
 ```
 
 ## Services
 
-### Order Management Service
+| Service                | Lang / Stack                | Internal Port | Compose Port | Public Path              |
+|------------------------|-----------------------------|---------------|--------------|--------------------------|
+| Order Management       | Java 21 + Spring Boot 3     | 8085          | 8085         | `/api/orders`, `/api/products` |
+| Payment Gateway        | Go 1.24 + Gin               | 8080          | 8082         | `/api/payments/`         |
+| QR Code Service        | Python 3.12 + FastAPI       | 8000          | 8000         | `/api/qr/`               |
+| Notification Service   | Go 1.21 + Gin               | 8083          | 8084         | `/api/notifications/`, `/api/templates/` |
+| Chat Integration       | Go 1.21 + Gin + WebSocket   | 8085          | 8086         | `/api/chat/`, `/ws/`    |
+| Nginx                  | nginx 1.27                  | 80            | 80           | `/healthz`, all the above |
 
-**Technology Stack:** Java, Spring Boot, Spring Data JPA, PostgreSQL, Kafka, Redis
+Infrastructure dependencies: PostgreSQL 15+ (5 logical DBs), Redis 7, Kafka 7.6 (KRaft mode),
+Zipkin.
 
-The Order Management Service is the core service that handles the complete order lifecycle:
-- Order creation, validation, and management
-- Payment status tracking and escrow management
-- Delivery coordination
-- Event publishing to Kafka for other services
-- User management and authentication
-- Order status transitions and state management
-
-**Key Components:**
-- RESTful API endpoints for order operations
-- Order state machine for managing status transitions
-- Kafka producers for publishing order events
-- PostgreSQL database for persistent storage
-- Redis for caching frequently accessed data
-- Zipkin for distributed tracing
-
-### Payment Gateway Service
-
-**Technology Stack:** Go, Gin, GORM, PostgreSQL, Kafka
-
-The Payment Gateway Service handles secure payment processing:
-- Wallet management for buyers and sellers
-- Transaction processing with escrow
-- Fund reservation and release mechanisms
-- Payment status updates and notifications
-- Integration with external payment providers
-
-**Key Components:**
-- Wallet service for managing user balances
-- Transaction service for processing payments
-- Kafka consumers for order events
-- PostgreSQL database for transaction records
-- Event producers for payment status updates
-
-### QR Code Service
-
-**Technology Stack:** Python, FastAPI, Redis, PostgreSQL
-
-The QR Code Service generates and manages QR codes for payment confirmation:
-- Dynamic QR code generation using buyer/seller information
-- QR code validation and verification
-- Cache management for quick access
-- Integration with payment workflows
-
-**Key Components:**
-- QR code generation API
-- Validation endpoints for payment confirmation
-- Redis caching for frequently accessed codes
-- PostgreSQL database for QR code metadata
-
-### Notification Service
-
-**Technology Stack:** Go, Gin, GORM, PostgreSQL
-
-The Notification Service handles all communication with users:
-- WhatsApp messaging for real-time updates
-- SMS and email as fallback channels
-- Notification templates and personalization
-- Delivery status tracking
-
-**Key Components:**
-- Multi-channel notification system
-- Template management for different message types
-- Delivery status tracking
-- Retry mechanisms for failed notifications
-
-### Chat Integration Service
-
-**Technology Stack:** Go, Gin, GORM, PostgreSQL, WebSocket
-
-The Chat Integration Service enables real-time communication between buyers and sellers:
-- WebSocket connections for instant messaging
-- Message history storage
-- Integration with WhatsApp and Telegram
-- Moderation and spam protection
-
-**Key Components:**
-- WebSocket server for real-time communication
-- Message routing between platform users
-- Integration with external messaging platforms
-- Message history and archiving
-
-## Technologies Used
-
-### Backend
-- **Java 21** with **Spring Boot 3.5** for Order Management Service
-- **Go** with **Gin Framework** for Payment Gateway and Notification Services
-- **Python 3.11** with **FastAPI** for QR Code and Chat Integration Services
-- **PostgreSQL 17** for data persistence
-- **Redis** for caching
-- **Apache Kafka** for event streaming
-- **Zipkin** for distributed tracing
-
-### DevOps & Deployment
-- **Docker** for containerization
-- **Docker Compose** for orchestration
-- **Maven** for Java dependency management
-- **Go Modules** for Go dependency management
-- **Poetry** for Python dependency management
-
-### Security
-- **JWT** for authentication
-- **OAuth2** for authorization
-- **SCRAM-SHA-256** for PostgreSQL authentication
-- **HTTPS** for secure communication
-
-## Prerequisites
-
-Before you begin, ensure you have the following installed:
-- **Container Engine**: Podman (recommended) or Docker Desktop (v4.0+)
-- **Orchestration**: Kubernetes (via Minikube, Kind, or Podman Desktop's K8s)
-- **CLI Tools**:
-  - `kubectl` (Kubernetes CLI)
-  - `podman-compose` (if using Podman without K8s) or Docker Compose (v2.0+)
-- **Languages** (for local development):
-  - Java JDK 21
-  - Go 1.21+
-  - Python 3.11+
-- **Build Tools**:
-  - Maven 3.9+
-- **Version Control**: Git
-
-## Getting Started
-
-1. Clone the repository:
-   ```bash
-   git clone <repository-url>
-   cd Grabit
-   ```
-
-2. Set up environment variables:
-   ```bash
-   cp .env.example .env
-   # Edit .env with your configurations
-   ```
-
-3. Build the container images:
-   ```bash
-   # Using Podman (recommended)
-   ./build-images.sh
-   ```
-
-4. Deploy the platform using Kubernetes:
-   ```bash
-   ./deploy.sh
-   ```
-
-5. Verify services are running:
-   ```bash
-   kubectl get pods -n default
-   kubectl get services -n default
-   ```
-
-## Deployment
-
-### Kubernetes Deployment (Recommended)
-
-The platform is designed to run on Kubernetes. We provide a convenience script to deploy all services and infrastructure:
+## Quick Start
 
 ```bash
+cp .env.example .env        # then edit secrets
+./build-images.sh
+docker compose up -d
+./scripts/e2e.sh            # smoke-tests the happy path end-to-end
+```
+
+Or for Kubernetes:
+
+```bash
+CLUSTER_TOOL=kind ./build-images.sh   # builds + loads into your kind cluster
 ./deploy.sh
 ```
 
-This script will:
-1. Apply infrastructure manifests (Postgres, Redis, Kafka, Zipkin)
-2. Wait for infrastructure to be ready
-3. Apply service manifests (Microservices, Nginx)
+## Kafka Topics
 
-To tear down the deployment:
+A single source of truth in `payment-gateway-service/constants/constants.go` (copied into
+the other services via configuration).
+
+| Topic                | Direction      | Producer                  | Consumers                                |
+|----------------------|----------------|---------------------------|------------------------------------------|
+| `order-events`       | publishes      | order-management          | notification, payment-gateway, qr-code   |
+| `payment-events`     | publishes      | payment-gateway           | order-management (PaymentEventListener)  |
+| `notification-events`| publishes      | external                  | notification (HTTP-tolerant fallback)    |
+| `qr-validated`       | publishes      | qr-code-service           | payment-gateway (audit), notification     |
+
+## Configuration
+
+Every service reads from environment variables. See `.env.example` for the full list and
+`k8s/services/configmap.yaml` for the K8s mapping. Highlights:
+
+- `JWT_SECRET` (≥ 32 bytes): shared between order-management, payment-gateway, chat-integration.
+  Used for HS256 JWT verification.
+- `HMAC_SECRET` / `QR_HMAC_SECRET`: shared between payment-gateway and qr-code-service.
+  Used to sign QR payloads.
+- `WHATSAPP_*`, `TWILIO_*`, `SENDGRID_*`: provider credentials; leave empty to keep the
+  mock fallbacks active.
+
+## Testing
+
 ```bash
-kubectl delete -f k8s/services/
-kubectl delete -f k8s/infra/
+# Order-management
+cd order-management-service
+mvn test
+
+# Go services
+cd payment-gateway-service && go test -race -count=1 ./...
+cd notification-service    && go test -race -count=1 ./...
+cd chat-integration-service && go test -race -count=1 ./...
+
+# QR service
+cd qr-code-service
+pip install -r requirements.txt pytest pytest-asyncio httpx
+pytest -q
 ```
 
-### Local Development with Docker Compose (Legacy)
+CI runs all of the above plus secrets scanning on every push (see `.github/workflows/`).
 
-For quick local testing without Kubernetes (not recommended for production-like environments):
+A REST client collection lives at `scripts/postman/` and an end-to-end smoke script at
+`scripts/e2e.sh`.
 
-```bash
-# Start all services
-docker-compose up -d
+## Deployment
 
-# Stop all services
-docker-compose down
-
-# View logs
-docker-compose logs -f <service-name>
-```
-
-> **Note**: This method is provided for backward compatibility only. For a production-like environment, use Kubernetes deployment.
-
-### Production Deployment
-
-For production deployment on a Kubernetes cluster:
-- Ensure you have a valid Ingress Controller configured
-- Update `k8s/services/configmap.yaml` with production values
-- Configure proper persistent volumes for databases
-- Set up SSL/TLS certificates (e.g., using cert-manager)
-- Configure backup and disaster recovery
-- Implement robust monitoring and alerting (Prometheus/Grafana)
-
-## API Documentation
-
-Each service provides OpenAPI/Swagger documentation:
-
-- Order Management Service: `http://localhost:8083/swagger-ui.html`
-- Payment Gateway Service: `http://localhost:8082/swagger/index.html`
-- QR Code Service: `http://localhost:8000/docs`
-
-## Monitoring and Logging
-
-The platform includes comprehensive monitoring capabilities:
-
-- **Zipkin**: Distributed tracing at `http://localhost:9411`
-- **Kafka UI**: Kafka management at `http://localhost:8080`
-- **Redis Commander**: Redis management at `http://localhost:8081`
-- **Prometheus**: Metrics collection (when configured)
-- **Grafana**: Dashboard visualization (when configured)
-
-Logs can be accessed through:
-```bash
-# View logs for a specific pod
-kubectl logs <pod-name>
-
-# Follow logs in real-time
-kubectl logs -f <pod-name>
-
-# View logs for all pods of a service
-kubectl logs -l app=<service-name>
-```
+- `build-images.sh` produces Podman- or Docker-built images for every service. Pass
+  `CLUSTER_TOOL=kind` or `CLUSTER_TOOL=minikube` to also load them into a local cluster.
+- `deploy.sh` rolls out infra (postgres, redis, kafka, zipkin) and then all services +
+  the ConfigMap + Secret + Nginx gateway. It applies the previously missing
+  `postgres-init-script` so each per-service database is created on first boot.
+- For production: replace the inline Secret with a real sealed-secrets object, swap the JWT
+  issuer for an OIDC IdP, enable TLS on every Ingress, and set strict pod security policies.
 
 ## Security
 
-The platform implements multiple security layers:
+- **Transport security**: TLS terminates at the Nginx Ingress in production.
+- **Authentication**: JWT (HS256); production deployments should use an OIDC IdP.
+- **Authorization**: Role-based access enforced via `SecurityUtil.currentUserId()` in
+  the service layer for orders; `@PreAuthorize`-style annotations have been removed
+  because they were unsafe against the `Jwt` principal type.
+- **Data protection**: All wallet math is in decimal (never floats). QR payloads are
+  HMAC-SHA256 signed and single-use; /validate returns `bad_signature`/`expired`
+  instead of leaking details.
+- **Database security**: PostgreSQL uses SCRAM-SHA-256.
 
-1. **Transport Security**: HTTPS for all external communications
-2. **Authentication**: JWT tokens for API access
-3. **Authorization**: Role-based access control
-4. **Data Protection**: Encryption at rest and in transit
-5. **Database Security**: SCRAM-SHA-256 authentication for PostgreSQL
-6. **API Security**: Rate limiting and input validation
+See `RUNBOOK.md` for secret rotation, schema repair, and incident response.
 
-### PostgreSQL Security
+## What Changed in this Revamp
 
-PostgreSQL is configured with SCRAM-SHA-256 authentication, which provides stronger security than the traditional md5 method. All connections require proper username/password authentication.
+Highlights of the changes shipped in this iteration (see `milkshake-analysis-plan.md` for
+the full audit):
 
-To access the database directly:
-```bash
-# Get the postgres pod name
-kubectl get pods -l app=postgres
-
-# Access the database
-kubectl exec -it <postgres-pod-name> -- psql -U postgres -d order_service_db
-```
-
-## Database Schema
-
-The platform uses PostgreSQL with a shared database but separate schemas for each service:
-
-### Order Management Schema
-- `users` - User information (buyers, sellers, admins)
-- `orders` - Order details and status
-- `order_status_history` - Historical order status changes
-- `payment_transactions` - Payment transaction records
-- `qr_codes` - Generated QR codes
-- `order_notifications` - Notification records
-- `order_events` - Event sourcing for orders
-
-### Shared Tables
-- `flyway_schema_history` - Database migration tracking
-
-## Event Flow
-
-The platform uses an event-driven architecture with Kafka as the message broker:
-
-1. **Order Creation**: Buyer creates order through Order Management Service
-2. **Payment Reservation**: Payment Gateway reserves funds in escrow
-3. **QR Generation**: QR Code Service generates payment QR code
-4. **Payment Confirmation**: Buyer scans QR to confirm payment
-5. **Fund Release**: Payment Gateway releases funds to seller
-6. **Order Completion**: Order Management Service marks order as complete
-7. **Notifications**: Notification Service sends updates to all parties
-
-## Contributing
-
-We welcome contributions to the Grabit Payment Platform! To contribute:
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-Please ensure your code follows our coding standards and includes appropriate tests.
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+- **Phase 0 – Repo hygiene**: `.env.example`, `.gitignore` secret-blocking, GitHub Actions
+  CI with Postgres + Kafka services, secret-scanning, Dependabot.
+- **Phase 1 – Infra wiring**: every ConfigMap key referenced by the deployments is now
+  declared; `postgres-init-script` actually applied by `deploy.sh`; port unification
+  across compose + k8s + nginx; probes, resource limits, Ingress, Grafana provisioning
+  with a starter dashboard, Prometheus scrape targets for all four Go services.
+- **Phase 2a/b/c – Order management**: real Spring Security with HS256 JWT verification,
+  dev token endpoint, manual authorisation helpers (`SecurityUtil.currentUserId()`),
+  drop of the dangling Spring Cloud Stream `Consumer<String>` bean, working
+  `KafkaListener` against `payment-events`, ObjectMapper-based JSON serialization,
+  idempotency-key support with Redis cache, inventory decrement, fixed
+  `OrderStateMachine` transitions, fixed tests, added a real `PaymentEventListenerTest`.
+- **Phase 3 – Payment gateway**: `sprintf` actually works now, decimal-based wallet math
+  with row-level locking, real escrow credit on `release`, real refund to buyer on
+  `cancel`, configurable QR URL (no more hard-coded `http://qr-code-service:8000`),
+  Kafka topic typo (`payment-event` → `payment-events`) fixed, real JWT validation
+  middleware, Prometheus `/metrics` endpoint, unit tests against sqlite for the
+  decimal helpers + wallet flows.
+- **Phase 4 – QR code service**: HMAC-signed payloads, Postgres persistence, Redis cache,
+  Kafka producer (`qr-validated`) and consumer (`order-events`), `/validate-qr` endpoint
+  with single-use semantics, proper Dockerfile (was using a non-existent base tag),
+  requirements pinned, async test suite.
+- **Phase 5 – Chat integration**: safe webhook parsing (no unchecked type assertions),
+  WebSocket hub at `/ws/:userId`, JWT middleware, normalised `conversation_cart_item`
+  table replacing the JSON blob, state machine uses real numerics, unit tests for the
+  parser.
+- **Phase 6 – Notification service**: scheduled `RunRetryLoop` that finally fires
+  `ProcessPendingRetries`, `order-events` bridge that auto-emits notifications on order
+  state changes, JWT middleware, Prometheus endpoint, cache invalidation works on
+  updates, dual-mode text/HTML templates.
+- **Phase 7 – Observability**: Spring Boot Actuator with `/actuator/prometheus` and
+  `/actuator/health/{liveness,readiness}`; Prometheus scrapes all five services;
+  Zipkin reporter already on the classpath; Grafana auto-provisions the dataset + dashboard.
+- **Phase 8 – Tests + docs**: `scripts/e2e.sh` runs the full happy path, REST client
+  collection, `RUNBOOK.md` with secret rotation + Kafka restart + schema repair,
+  rewritten README with corrected architecture diagram and topic matrix.
 
 ---
 
-**Note**: This is a demo/development platform. For production use, additional security measures, monitoring, and scaling considerations should be implemented.
+**Note**: This is a demo/development platform. For production, swap to a real OIDC IdP,
+externalise all secrets to a vault, enforce network policies, and add comprehensive
+observability (tracing, profiling, log aggregation).

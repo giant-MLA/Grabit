@@ -1,0 +1,163 @@
+# =====================================================================
+# Grabit REST client collection (.http for VSCode REST Client / IntelliJ)
+# =====================================================================
+# Run after `docker compose up -d` (or `minikube service nginx --url` for k8s)
+# and after minting a dev token via POST /auth/dev-token.
+# =====================================================================
+
+@host = http://localhost
+@orderPort = 8085
+@paymentPort = 8082
+@qrPort = 8000
+@notificationPort = 8084
+@chatPort = 8086
+
+@buyerToken = {{authBuyer.response.body.token}}
+@sellerToken = {{authSeller.response.body.token}}
+@adminToken = {{authAdmin.response.body.token}}
+
+# ---------------------------------------------------------------------
+# 0. Auth — issue dev tokens
+# ---------------------------------------------------------------------
+# @name authBuyer
+POST {{host}}:{{orderPort}}/auth/dev-token
+Content-Type: application/json
+
+{ "userId": "buyer1", "roles": ["BUYER"], "ttlSeconds": 3600 }
+
+###
+# @name authSeller
+POST {{host}}:{{orderPort}}/auth/dev-token
+Content-Type: application/json
+
+{ "userId": "seller1", "roles": ["SELLER"], "ttlSeconds": 3600 }
+
+###
+# @name authAdmin
+POST {{host}}:{{orderPort}}/auth/dev-token
+Content-Type: application/json
+
+{ "userId": "admin1", "roles": ["ADMIN"], "ttlSeconds": 3600 }
+
+### ---------------------------------------------------------------------
+# 1. Buyer wallet pre-flight
+# ---------------------------------------------------------------------
+POST {{host}}:{{paymentPort}}/wallets/buyer1
+Authorization: Bearer {{buyerToken}}
+Content-Type: application/json
+
+### ---------------------------------------------------------------------
+# 2. Tops up buyer wallet (manual credit for demo)
+# ---------------------------------------------------------------------
+# In production this is replaced by a deposit endpoint.
+
+### ---------------------------------------------------------------------
+# 3. Get a seller's product list (chat integration does this internally)
+# ---------------------------------------------------------------------
+GET {{host}}:{{orderPort}}/api/products
+Authorization: Bearer {{buyerToken}}
+
+###
+# @name createProduct
+POST {{host}}:{{orderPort}}/api/products
+Authorization: Bearer {{sellerToken}}
+Content-Type: application/json
+
+{
+  "sellerId": "seller1",
+  "name": "Coffee Beans 250g",
+  "price": 12.50,
+  "currencyCode": "USD",
+  "stockQuantity": 100,
+  "sku": "COFFEE-250",
+  "isActive": true
+}
+
+### ---------------------------------------------------------------------
+# 4. Create an order — happy path
+# ---------------------------------------------------------------------
+# @name newOrder
+POST {{host}}:{{orderPort}}/api/orders
+Authorization: Bearer {{buyerToken}}
+Idempotency-Key: ord-{{$timestamp}}
+Content-Type: application/json
+
+{
+  "buyerId": "buyer1",
+  "sellerId": "seller1",
+  "platformId": "platform-001",
+  "amount": 12.50,
+  "transactionFee": 0.25,
+  "currencyCode": "USD",
+  "productDetails": "Coffee Beans 250g",
+  "deliveryAddress": "1 Main St",
+  "contactPhone": "+254712345678"
+}
+
+###
+@orderId = {{newOrder.response.body.data.orderId}}
+
+### ---------------------------------------------------------------------
+# 5. Confirm the order → triggers QR generation
+# ---------------------------------------------------------------------
+POST {{host}}:{{orderPort}}/api/orders/{{orderId}}/confirm
+Authorization: Bearer {{buyerToken}}
+
+###
+# 6. Scan the QR — qr-validated is fired
+POST {{host}}:{{qrPort}}/validate-qr
+Content-Type: application/json
+
+{
+  "payload": "{{newOrder.response.body.data.qrCodeData}}",
+  "orderId": "{{orderId}}"
+}
+
+### ---------------------------------------------------------------------
+# 7. Complete the order (releases escrow)
+# ---------------------------------------------------------------------
+POST {{host}}:{{orderPort}}/api/orders/{{orderId}}/complete
+Authorization: Bearer {{buyerToken}}
+Content-Type: application/json
+
+{
+  "qrCode": "{{newOrder.response.body.data.qrCodeData}}"
+}
+
+### ---------------------------------------------------------------------
+# 8. Cancel flow
+# ---------------------------------------------------------------------
+POST {{host}}:{{orderPort}}/api/orders/{{orderId}}/cancel
+Authorization: Bearer {{buyerToken}}
+
+### ---------------------------------------------------------------------
+# 9. Chat integration → place order via WhatsApp mock
+# ---------------------------------------------------------------------
+POST {{host}}:{{chatPort}}/api/mock/message
+Authorization: Bearer {{buyerToken}}
+Content-Type: application/json
+
+{ "user_id": "buyer1", "message": "Hi" }
+
+###
+POST {{host}}:{{chatPort}}/api/mock/message
+Authorization: Bearer {{buyerToken}}
+Content-Type: application/json
+
+{ "user_id": "buyer1", "message": "Coffee" }
+
+### ---------------------------------------------------------------------
+# 10. Notification — fire-and-forget
+# ---------------------------------------------------------------------
+POST {{host}}:{{notificationPort}}/notifications
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "recipient_id": "buyer1",
+  "recipient_type": "BUYER",
+  "channel": "EMAIL",
+  "subject": "Welcome",
+  "message": "Thanks for signing up!",
+  "recipient": "buyer1@example.com"
+}
