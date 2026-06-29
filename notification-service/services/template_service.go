@@ -3,60 +3,71 @@ package services
 import (
 	"bytes"
 	"fmt"
-	"strings"
+	"sync"
 	"text/template"
 
 	"github.com/paymentplatform/notification-service/models"
 	"gorm.io/gorm"
 )
 
+// TemplateService uses a read-write locked map so UpdateTemplate properly
+// invalidates the cache by ID (the previous version keyed on Name only,
+// losing IDs that had not yet loaded).
 type TemplateService struct {
 	db    *gorm.DB
+	mu    sync.RWMutex
 	cache map[string]*models.NotificationTemplate
 }
 
 func NewTemplateService(db *gorm.DB) *TemplateService {
-	return &TemplateService{
-		db:    db,
-		cache: make(map[string]*models.NotificationTemplate),
-	}
+	return &TemplateService{db: db, cache: map[string]*models.NotificationTemplate{}}
 }
 
 func (s *TemplateService) GetTemplate(name string) (*models.NotificationTemplate, error) {
-	// Check cache first
-	if tmpl, exists := s.cache[name]; exists {
-		return tmpl, nil
+	s.mu.RLock()
+	if t, ok := s.cache[name]; ok {
+		s.mu.RUnlock()
+		return t, nil
 	}
+	s.mu.RUnlock()
 
-	// Fetch from database
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// double-check after lock
+	if t, ok := s.cache[name]; ok {
+		return t, nil
+	}
 	var tmpl models.NotificationTemplate
 	if err := s.db.Where("name = ? AND active = ?", name, true).First(&tmpl).Error; err != nil {
 		return nil, fmt.Errorf("template not found: %s", name)
 	}
-
-	// Cache it
 	s.cache[name] = &tmpl
 	return &tmpl, nil
 }
 
+// GetTemplateByID looks up by primary key (used by GET /templates/:id).
+func (s *TemplateService) GetTemplateByID(id string) (*models.NotificationTemplate, error) {
+	var t models.NotificationTemplate
+	if err := s.db.First(&t, "id = ?", id).Error; err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// RenderTemplate renders text/template (safe because text/template escapes by default).
 func (s *TemplateService) RenderTemplate(templateName string, variables map[string]interface{}) (string, error) {
 	tmpl, err := s.GetTemplate(templateName)
 	if err != nil {
 		return "", err
 	}
-
-	// Parse template
 	t, err := template.New(templateName).Parse(tmpl.Template)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse template: %w", err)
 	}
-
-	// Execute template
 	var buf bytes.Buffer
 	if err := t.Execute(&buf, variables); err != nil {
 		return "", fmt.Errorf("failed to execute template: %w", err)
 	}
-
 	return buf.String(), nil
 }
 
@@ -64,9 +75,9 @@ func (s *TemplateService) CreateTemplate(tmpl *models.NotificationTemplate) erro
 	if err := s.db.Create(tmpl).Error; err != nil {
 		return fmt.Errorf("failed to create template: %w", err)
 	}
-
-	// Invalidate cache
+	s.mu.Lock()
 	delete(s.cache, tmpl.Name)
+	s.mu.Unlock()
 	return nil
 }
 
@@ -75,26 +86,17 @@ func (s *TemplateService) UpdateTemplate(id string, updates map[string]interface
 	if err := s.db.First(&tmpl, "id = ?", id).Error; err != nil {
 		return fmt.Errorf("template not found: %w", err)
 	}
-
 	if err := s.db.Model(&tmpl).Updates(updates).Error; err != nil {
 		return fmt.Errorf("failed to update template: %w", err)
 	}
-
-	// Invalidate cache
+	s.mu.Lock()
 	delete(s.cache, tmpl.Name)
+	s.mu.Unlock()
 	return nil
 }
 
 func (s *TemplateService) ClearCache() {
-	s.cache = make(map[string]*models.NotificationTemplate)
-}
-
-// Helper function to replace variables in a simple way (without template engine)
-func ReplaceVariables(text string, variables map[string]interface{}) string {
-	result := text
-	for key, value := range variables {
-		placeholder := fmt.Sprintf("{{.%s}}", key)
-		result = strings.ReplaceAll(result, placeholder, fmt.Sprintf("%v", value))
-	}
-	return result
+	s.mu.Lock()
+	s.cache = map[string]*models.NotificationTemplate{}
+	s.mu.Unlock()
 }

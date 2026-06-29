@@ -1,127 +1,106 @@
 package main
 
 import (
+	"context"
 	"log"
+	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/paymentplatform/notification-service/config"
 	"github.com/paymentplatform/notification-service/database"
 	"github.com/paymentplatform/notification-service/handlers"
-	"github.com/paymentplatform/notification-service/middleware"
+	mw "github.com/paymentplatform/notification-service/middleware"
 	"github.com/paymentplatform/notification-service/models"
 	"github.com/paymentplatform/notification-service/services"
 	"github.com/paymentplatform/notification-service/utils"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
 func main() {
-	// Initialize logger
-	appLogger := utils.NewLogger()
-	appLogger.Info("Starting notification service")
-
-	// Load configuration
+	logger := utils.NewLogger()
 	cfg := config.LoadConfig()
-	appLogger.Infof("Configuration loaded: ServerAddress=%s", cfg.ServerAddress)
+	logger.Infof("starting notification-service on %s brokers=%v", cfg.ServerAddress, cfg.KafkaBrokers)
 
-	// Connect to database
 	db, err := gorm.Open(postgres.Open(cfg.DBSource), &gorm.Config{})
 	if err != nil {
-		log.Fatalf("Failed to connect to database: %v", err)
+		log.Fatalf("db: %v", err)
 	}
-	appLogger.Info("Database connection established")
-
-	// Configure database connection pool
-	dbConfig := database.DBConfig{
-		MaxIdleConns:    10,
-		MaxOpenConns:    100,
-		ConnMaxLifetime: time.Hour,
+	if err := database.ConfigureDB(db, database.DBConfig{
+		MaxIdleConns: 5, MaxOpenConns: 50, ConnMaxLifetime: time.Hour,
+	}); err != nil {
+		log.Fatalf("db pool: %v", err)
 	}
-
-	if err := database.ConfigureDB(db, dbConfig); err != nil {
-		log.Fatalf("Failed to configure database: %v", err)
+	if err := database.PingDB(db); err != nil {
+		log.Fatalf("db ping: %v", err)
 	}
-	appLogger.Info("Database connection pool configured")
-
-	// Run migrations
 	if err := db.AutoMigrate(
 		&models.Notification{},
 		&models.NotificationTemplate{},
 		&models.DeliveryStatus{},
 	); err != nil {
-		log.Fatalf("Failed to run migrations: %v", err)
+		log.Fatalf("migrate: %v", err)
 	}
-	appLogger.Info("Database migrations completed")
 
-	// Initialize services
-	templateService := services.NewTemplateService(db)
-	whatsappService := services.NewWhatsAppService(cfg.WhatsAppAPIKey, cfg.WhatsAppPhoneID)
-	smsService := services.NewSMSService(cfg.TwilioAccountSID, cfg.TwilioAuthToken, cfg.TwilioPhoneNumber)
-	emailService := services.NewEmailService(cfg.SendGridAPIKey, cfg.SendGridFromEmail)
+	templateSvc := services.NewTemplateService(db)
+	whatsappSvc := services.NewWhatsAppService(cfg.WhatsAppAPIKey, cfg.WhatsAppPhoneID)
+	smsSvc := services.NewSMSService(cfg.TwilioAccountSID, cfg.TwilioAuthToken, cfg.TwilioPhoneNumber)
+	emailSvc := services.NewEmailService(cfg.SendGridAPIKey, cfg.SendGridFromEmail)
 
-	notificationService := services.NewNotificationService(
-		db,
-		templateService,
-		whatsappService,
-		smsService,
-		emailService,
-		appLogger,
-	)
-	appLogger.Info("Services initialized")
+	notifSvc := services.NewNotificationService(db, templateSvc, whatsappSvc, smsSvc, emailSvc, logger)
 
-	// Initialize Kafka consumer
-	kafkaConsumer, err := services.NewKafkaConsumer(
+	// Kafka consumers
+	consumer, err := services.NewKafkaConsumer(
 		cfg.KafkaBrokers,
 		"notification-events",
-		"notification-service-group",
-		notificationService,
-		appLogger,
+		"notification-service",
+		notifSvc,
+		logger,
 	)
 	if err != nil {
-		log.Fatalf("Failed to initialize Kafka consumer: %v", err)
+		logger.Warnf("could not start notification-events consumer: %v", err)
+	} else {
+		go consumer.Start()
+		defer consumer.Close()
 	}
 
-	// Start Kafka consumer in background
-	go kafkaConsumer.Start()
-	defer kafkaConsumer.Close()
-	appLogger.Info("Kafka consumer started")
+	// Bridge: order-events → notification-service SendNotification
+	if err := services.OrderEventNotifier(cfg.KafkaBrokers, "order-events", "notification-order-events", notifSvc, logger); err != nil {
+		logger.Warnf("order-events bridge failed: %v", err)
+	}
 
-	// Initialize handlers
-	notificationHandler := handlers.NewNotificationHandler(notificationService)
-	appLogger.Info("Handlers initialized")
+	// Retry loop for stuck notifications.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go services.RunRetryLoop(ctx, db, notifSvc, logger, 30*time.Second)
 
-	// Setup routes
 	r := gin.Default()
+	r.Use(mw.CORSMiddleware())
+	r.Use(mw.Timeout(30 * time.Second))
 
-	// Apply middleware
-	r.Use(middleware.CORSMiddleware())
-	r.Use(middleware.LoggingMiddleware(appLogger))
-	r.Use(middleware.Timeout(30 * time.Second))
+	notificationHandler := handlers.NewNotificationHandler(notifSvc)
+	devTokenHandler := handlers.NewDevTokenHandler(cfg.JWTSecret)
 
-	// Public endpoints
 	r.GET("/health", handlers.HealthCheck)
+	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+	r.POST("/auth/dev-token", devTokenHandler.Mint)
 
-	// Protected endpoints
 	authorized := r.Group("/")
-	authorized.Use(middleware.AuthMiddleware())
+	authorized.Use(mw.AuthMiddleware(cfg.JWTSecret))
 	{
-		// Notification endpoints
 		authorized.POST("/notifications", notificationHandler.SendNotification)
 		authorized.GET("/notifications/:id", notificationHandler.GetNotification)
 		authorized.GET("/notifications/:id/status", notificationHandler.GetDeliveryStatus)
-
-		// Template endpoints
 		authorized.POST("/templates", notificationHandler.CreateTemplate)
 		authorized.GET("/templates/:id", notificationHandler.GetTemplate)
 		authorized.PUT("/templates/:id", notificationHandler.UpdateTemplate)
 	}
 
-	appLogger.Info("Routes configured")
-
-	// Start server
-	appLogger.Infof("Starting server on %s", cfg.ServerAddress)
-	if err := r.Run(cfg.ServerAddress); err != nil {
-		log.Fatalf("Failed to start server: %v", err)
+	logger.Infof("listening on %s", cfg.ServerAddress)
+	srv := &http.Server{Addr: cfg.ServerAddress, Handler: r, ReadHeaderTimeout: 5 * time.Second}
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatalf("listen: %v", err)
 	}
 }
