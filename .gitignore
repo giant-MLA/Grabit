@@ -30,8 +30,10 @@ chat-integration-service/.env
 *.env.production
 **/secrets.yaml
 
-# Go build cache
-go.sum
+# Go build cache — NOTE: do NOT blanket-ignore `go.sum` files. They are
+# required for reproducible module builds and MUST be committed alongside
+# `go.mod` in every Go service. Only generated binary artefacts are excluded
+# (see *.exe / -p/ / bin/ rules above).
 
 # Generated targets
 system.mmd
