@@ -16,14 +16,17 @@ const (
 	WalletStatusBlocked  = "BLOCKED"
 )
 
-// Kafka topics
+// Kafka topics — single source of truth for the whole platform.
 const (
-	KafkaTopicPaymentEvents = "payment-events"
+	KafkaTopicOrderEvents      = "order-events"
+	KafkaTopicPaymentEvents    = "payment-events"
+	KafkaTopicNotificationEvents = "notification-events"
+	KafkaTopicQrValidated      = "qr-validated"
 )
 
 // Service configuration
 const (
 	DefaultRequestTimeout = 30 // seconds
-	DefaultRateLimitRPS   = 100 // requests per second
-	DefaultRateLimitBurst = 200 // burst limit
+	DefaultRateLimitRPS   = 100
+	DefaultRateLimitBurst = 200
 )

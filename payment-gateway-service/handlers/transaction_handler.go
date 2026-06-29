@@ -8,9 +8,9 @@ import (
 )
 
 type ReservePaymentRequest struct {
-	Amount         float64 `json:"amount" binding:"required,gt=0"`
-	TransactionFee float64 `json:"transactionFee" binding:"required,gt=0"`
-	OrderID        string  `json:"orderId" binding:"required"`
+	Amount         string `json:"amount" binding:"required"`
+	TransactionFee string `json:"transactionFee" binding:"required"`
+	SellerID       string `json:"sellerId" binding:"required"`
 }
 
 type TransactionHandler struct {
@@ -28,38 +28,43 @@ func (h *TransactionHandler) ReservePayment(c *gin.Context) {
 		return
 	}
 
-	userID := c.Param("userId")
-	qrCode, err := h.service.ReservePayment(userID, req.OrderID, req.TransactionFee, req.Amount)
+	buyerID := c.Param("userId")
+	qrCode, err := h.service.ReservePayment(buyerID, req.SellerID, c.Query("orderId"), req.Amount, req.TransactionFee)
 	if err != nil {
+		if terr, ok := err.(*services.TransactionError); ok {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": terr.Message, "code": terr.Code})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "Payment reserved successfully", "orderId": req.OrderID, "qrCode": qrCode})
+	c.JSON(http.StatusOK, gin.H{"message": "Payment reserved", "qrCode": qrCode})
 }
 
 func (h *TransactionHandler) ReleaseFunds(c *gin.Context) {
 	orderID := c.Param("orderId")
-
 	if err := h.service.ReleaseFunds(orderID); err != nil {
+		if terr, ok := err.(*services.TransactionError); ok && terr.Code == "TRANSACTION_NOT_FOUND" {
+			c.JSON(http.StatusNotFound, gin.H{"error": terr.Message})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "Funds released successfully", "orderId": orderID})
+	c.JSON(http.StatusOK, gin.H{"message": "Funds released", "orderId": orderID})
 }
 
 func (h *TransactionHandler) CancelTransaction(c *gin.Context) {
 	orderID := c.Param("orderId")
-
 	if err := h.service.CancelTransaction(orderID); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "Transaction cancelled successfully", "orderId": orderID})
+	c.JSON(http.StatusOK, gin.H{"message": "Transaction cancelled", "orderId": orderID})
 }
 
 func (h *TransactionHandler) GetTransaction(c *gin.Context) {
 	orderID := c.Param("orderId")
-
 	transaction, err := h.service.GetTransaction(orderID)
 	if err != nil {
 		if terr, ok := err.(*services.TransactionError); ok {
@@ -69,15 +74,5 @@ func (h *TransactionHandler) GetTransaction(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"orderId":        transaction.OrderID,
-		"userId":         transaction.UserID,
-		"amount":         transaction.Amount,
-		"transactionFee": transaction.TransactionFee,
-		"totalAmount":    transaction.TotalAmount,
-		"status":         transaction.Status,
-		"createdAt":      transaction.CreatedAt,
-		"updatedAt":      transaction.UpdatedAt,
-	})
+	c.JSON(http.StatusOK, transaction)
 }
