@@ -1,0 +1,41 @@
+{
+  "title": "Grabit Payment Platform Overview",
+  "uid": "grabit-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Orders / 5m",
+      "targets": [{ "expr": "sum(rate(http_server_requests_seconds_count{uri=\"/api/orders\"}[5m]))" }],
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Payments Reserved",
+      "targets": [{ "expr": "sum(rate(http_server_requests_seconds_count{uri=~\"/api/payments/.*/reserve\"}[5m]))" }],
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 0 }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Notification Failures",
+      "targets": [{ "expr": "sum(notification_send_failures_total)" }],
+      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 0 }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Order state machine funnel (synthetic, fill in from /api/orders audit)",
+      "targets": [
+        { "expr": "sum(rate(http_server_requests_seconds_count{uri=~\"/api/orders/.*/confirm\"}[5m]))", "legendFormat": "confirm" },
+        { "expr": "sum(rate(http_server_requests_seconds_count{uri=~\"/api/orders/.*/complete\"}[5m]))", "legendFormat": "complete" }
+      ],
+      "gridPos": { "h": 12, "w": 18, "x": 0, "y": 6 }
+    }
+  ]
+}
