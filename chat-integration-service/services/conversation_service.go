@@ -1,7 +1,6 @@
 package services
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -17,127 +16,125 @@ type ConversationService struct {
 	platformID   string
 }
 
-func NewConversationService(
-	db *gorm.DB,
-	stateMachine *StateMachine,
-	parser *MessageParser,
-	orderClient *OrderClient,
-	platformID string,
-) *ConversationService {
+func NewConversationService(db *gorm.DB, sm *StateMachine, parser *MessageParser, oc *OrderClient, platformID string) *ConversationService {
 	return &ConversationService{
 		db:           db,
-		stateMachine: stateMachine,
+		stateMachine: sm,
 		parser:       parser,
-		orderClient:  orderClient,
+		orderClient:  oc,
 		platformID:   platformID,
 	}
 }
 
+// ProcessMessage is the single entry point used by webhook + WebSocket.
 func (cs *ConversationService) ProcessMessage(userID, message string) (string, error) {
-	// Get or create session
 	session, err := cs.getOrCreateSession(userID)
 	if err != nil {
-		return "", fmt.Errorf("failed to get session: %w", err)
+		return "", fmt.Errorf("getOrCreateSession: %w", err)
 	}
 
-	// Log incoming message
 	cs.logMessage(session.ID, userID, "INBOUND", message)
 
-	// Parse order data
-	var orderData models.OrderData
-	if session.OrderData != "" {
-		if err := json.Unmarshal([]byte(session.OrderData), &orderData); err != nil {
-			// If parsing fails, reset order data
-			orderData = models.OrderData{Cart: []models.CartItem{}}
-		}
+	// Rehydrate items from the normalised table.
+	var items []models.ConversationCartItem
+	if err := cs.db.Where("session_id = ?", session.ID).Find(&items).Error; err != nil {
+		return "", err
 	}
-	session.OrderDataStruct = &orderData // Helper to link struct
 
-	// Handle Message Logic
-	response, err := cs.HandleMessage(session, message)
+	ctx := &ConvContext{Session: session, Cart: items}
+	response, err := cs.HandleMessage(ctx, message)
 	if err != nil {
 		session.State = models.StateError
-		cs.saveSession(session)
+		if saveErr := cs.db.Save(session).Error; saveErr != nil {
+			return "", saveErr
+		}
 		return cs.stateMachine.GetPrompt(models.StateError, nil), nil
 	}
 
-	// Save session state and data
-	if err := cs.saveSession(session); err != nil {
-		return "", fmt.Errorf("failed to save session: %w", err)
+	// Persist session + items.
+	if err := cs.db.Save(session).Error; err != nil {
+		return "", fmt.Errorf("save session: %w", err)
+	}
+	// Replace cart items.
+	if err := cs.db.Where("session_id = ?", session.ID).Delete(&models.ConversationCartItem{}).Error; err != nil {
+		return "", err
+	}
+	for _, item := range ctx.Cart {
+		item.SessionID = session.ID
+		if item.ID == "" {
+			if err := cs.db.Create(&item).Error; err != nil {
+				return "", err
+			}
+		} else {
+			if err := cs.db.Save(&item).Error; err != nil {
+				return "", err
+			}
+		}
 	}
 
-	// Log outbound message
 	cs.logMessage(session.ID, userID, "OUTBOUND", response)
-
 	return response, nil
 }
 
-func (cs *ConversationService) HandleMessage(session *models.ConversationSession, text string) (string, error) {
+// ConvContext carries the working state for one user message.
+type ConvContext struct {
+	Session *models.ConversationSession
+	Cart    []models.ConversationCartItem
+}
+
+func (cs *ConversationService) HandleMessage(ctx *ConvContext, text string) (string, error) {
 	command, content := cs.parser.ParseCommand(text)
 
-	// Handle global commands
-	if command == "START" {
-		session.State = models.StateIdle
-		session.OrderDataStruct = &models.OrderData{
-			Cart: []models.CartItem{},
-		}
+	switch command {
+	case "START":
+		ctx.Session.State = models.StateIdle
+		ctx.Cart = nil
 		return cs.stateMachine.GetPrompt(models.StateIdle, nil), nil
-	}
 
-	if command == "TRACK" {
-		// Call Order Service to get status
+	case "TRACK":
 		orderResp, err := cs.orderClient.GetOrder(content)
 		if err != nil {
 			return fmt.Sprintf("❌ Could not find order %s. Please check the ID and try again.", content), nil
 		}
-
-		statusEmoji := "📦"
-		if orderResp.Status == "DELIVERED" {
-			statusEmoji = "✅"
-		} else if orderResp.Status == "CANCELLED" {
-			statusEmoji = "🚫"
+		emoji := "📦"
+		switch orderResp.Status {
+		case "DELIVERED":
+			emoji = "✅"
+		case "CANCELLED":
+			emoji = "🚫"
 		}
-
 		return fmt.Sprintf("%s Order Status: *%s*\n\nPayment: %s\nDelivery: %s",
-			statusEmoji, orderResp.Status, orderResp.PaymentStatus, orderResp.DeliveryDetails), nil
-	}
+			emoji, orderResp.Status, orderResp.PaymentStatus, orderResp.DeliveryDetails), nil
 
-	if command == "CHECKOUT" {
-		if len(session.OrderDataStruct.Cart) == 0 {
+	case "CHECKOUT":
+		if len(ctx.Cart) == 0 {
 			return "🛒 Your cart is empty. Please add items first.", nil
 		}
-		session.State = models.StateAwaitingPhone
-		return cs.stateMachine.GetPrompt(models.StateAwaitingPhone, session.OrderDataStruct), nil
+		ctx.Session.State = models.StateAwaitingPhone
+		return cs.stateMachine.GetPrompt(models.StateAwaitingPhone, ctx), nil
 	}
 
-	// State-specific logic
-	switch session.State {
+	// State-specific branches
+	switch ctx.Session.State {
 	case models.StateIdle:
-		// Transition to AwaitingProduct is automatic on any text input if not a command
-		session.State = models.StateAwaitingProduct
-		// Fallthrough to handle the text as product search immediately
-		return cs.handleProductSelection(session, text)
-
+		ctx.Session.State = models.StateAwaitingProduct
+		return cs.handleProductSelection(ctx, text)
 	case models.StateAwaitingProduct:
-		return cs.handleProductSelection(session, text)
-
+		return cs.handleProductSelection(ctx, text)
 	case models.StateAwaitingQuantity:
-		return cs.handleQuantityInput(session, text)
-
+		return cs.handleQuantityInput(ctx, text)
 	case models.StateAwaitingPhone:
-		return cs.handlePhoneInput(session, text)
-
+		return cs.handlePhoneInput(ctx, text)
 	case models.StateAwaitingAddress:
-		return cs.handleAddressInput(session, text)
-
+		return cs.handleAddressInput(ctx, text)
 	case models.StateConfirming:
-		return cs.handleConfirmation(session, text)
+		return cs.handleConfirmation(ctx, text)
 	}
 
-	return cs.stateMachine.GetPrompt(session.State, session.OrderDataStruct), nil
+	return cs.stateMachine.GetPrompt(ctx.Session.State, ctx), nil
 }
 
-func (cs *ConversationService) handleProductSelection(session *models.ConversationSession, text string) (string, error) {
+func (cs *ConversationService) handleProductSelection(ctx *ConvContext, text string) (string, error) {
 	products, err := cs.orderClient.SearchProducts(text)
 	if err != nil {
 		return "❌ Error searching for products. Please try again.", nil
@@ -145,92 +142,97 @@ func (cs *ConversationService) handleProductSelection(session *models.Conversati
 	if len(products) == 0 {
 		return "🔍 No products found. Please try another name.", nil
 	}
-
-	// For simplicity, pick the first one. In a real app, we'd list options.
 	product := products[0]
-	session.OrderDataStruct.ProductID = product.ProductID
-	session.OrderDataStruct.ProductName = product.Name
-	session.OrderDataStruct.Price = product.Price
-	session.OrderDataStruct.CurrencyCode = product.CurrencyCode
-	session.OrderDataStruct.SellerID = product.SellerID
-	session.OrderDataStruct.PlatformID = "PLATFORM_WEB" // Default
-
-	session.State = models.StateAwaitingQuantity
-	return cs.stateMachine.GetPrompt(models.StateAwaitingQuantity, session.OrderDataStruct), nil
+	// Save into ctx.Cart for next state.
+	ctx.Cart = append(ctx.Cart, models.ConversationCartItem{
+		ProductID:   product.ProductID,
+		ProductName: product.Name,
+		Price:       fmt.Sprintf("%.4f", product.Price),
+		Currency:    product.CurrencyCode,
+		SellerID:    product.SellerID,
+		Quantity:    1,
+	})
+	ctx.Session.State = models.StateAwaitingQuantity
+	return cs.stateMachine.GetPrompt(models.StateAwaitingQuantity, ctx), nil
 }
 
-func (cs *ConversationService) handleQuantityInput(session *models.ConversationSession, text string) (string, error) {
+func (cs *ConversationService) handleQuantityInput(ctx *ConvContext, text string) (string, error) {
 	qty, err := cs.parser.ParseQuantity(text)
 	if err != nil || qty <= 0 {
 		return "Please enter a valid number.", nil
 	}
-	session.OrderDataStruct.Quantity = qty
-
-	// Add to Cart
-	cartItem := models.CartItem{
-		ProductID:   session.OrderDataStruct.ProductID,
-		ProductName: session.OrderDataStruct.ProductName,
-		Price:       session.OrderDataStruct.Price,
-		Quantity:    qty,
+	if len(ctx.Cart) == 0 {
+		return "Please search for a product first.", nil
 	}
-	session.OrderDataStruct.Cart = append(session.OrderDataStruct.Cart, cartItem)
+	last := &ctx.Cart[len(ctx.Cart)-1]
+	last.Quantity = qty
 
-	// Ask if they want to add more or checkout
-	session.State = models.StateAwaitingProduct // Loop back
+	ctx.Session.State = models.StateAwaitingProduct
 	return fmt.Sprintf("✅ Added %d x %s to cart.\n\n%s",
-		qty, session.OrderDataStruct.ProductName,
-		cs.stateMachine.GetPrompt(models.StateAwaitingProduct, session.OrderDataStruct)), nil
+		qty, last.ProductName,
+		cs.stateMachine.GetPrompt(models.StateAwaitingProduct, ctx)), nil
 }
 
-func (cs *ConversationService) handlePhoneInput(session *models.ConversationSession, text string) (string, error) {
+func (cs *ConversationService) handlePhoneInput(ctx *ConvContext, text string) (string, error) {
 	phone, err := cs.parser.ParsePhone(text)
-	if err != nil {
+	if err != nil || phone == "" {
 		return "Please enter a valid phone number (e.g., 0712345678).", nil
 	}
-	session.OrderDataStruct.Phone = phone
-	session.State = models.StateAwaitingAddress
-	return cs.stateMachine.GetPrompt(models.StateAwaitingAddress, session.OrderDataStruct), nil
+	ctx.Session.Phone = phone
+	ctx.Session.State = models.StateAwaitingAddress
+	return cs.stateMachine.GetPrompt(models.StateAwaitingAddress, ctx), nil
 }
 
-func (cs *ConversationService) handleAddressInput(session *models.ConversationSession, text string) (string, error) {
+func (cs *ConversationService) handleAddressInput(ctx *ConvContext, text string) (string, error) {
 	address := cs.parser.ParseAddress(text)
-	session.OrderDataStruct.Address = address
-	session.State = models.StateConfirming
-	return cs.stateMachine.GetPrompt(models.StateConfirming, session.OrderDataStruct), nil
+	if address == "" {
+		return "Please enter a delivery address.", nil
+	}
+	ctx.Session.Address = address
+	ctx.Session.State = models.StateConfirming
+	return cs.stateMachine.GetPrompt(models.StateConfirming, ctx), nil
 }
 
-func (cs *ConversationService) handleConfirmation(session *models.ConversationSession, text string) (string, error) {
+func (cs *ConversationService) handleConfirmation(ctx *ConvContext, text string) (string, error) {
 	if cs.parser.IsConfirmation(text) {
-		session.State = models.StateProcessing
+		ctx.Session.State = models.StateProcessing
 
-		// Create Order from Cart
-		cartReq := map[string]interface{}{
-			"buyerId":         session.OrderDataStruct.BuyerID, // Assuming this is set from session context elsewhere
-			"platformId":      session.OrderDataStruct.PlatformID,
-			"contactPhone":    session.OrderDataStruct.Phone,
-			"deliveryAddress": session.OrderDataStruct.Address,
-			"items":           session.OrderDataStruct.Cart,
+		// Use real buyerId from JWT-sub if available; otherwise a deterministic placeholder.
+		buyerID := ctx.Session.BuyerID
+		if buyerID == "" {
+			buyerID = ctx.Session.UserID
 		}
 
-		// If BuyerID is missing (e.g. anonymous chat), we might need to handle it.
-		// For now assuming it's passed or we use a placeholder.
-		if cartReq["buyerId"] == "" {
-			cartReq["buyerId"] = "user-123" // Mock ID for testing
+		orderItems := make([]map[string]interface{}, 0, len(ctx.Cart))
+		for _, it := range ctx.Cart {
+			orderItems = append(orderItems, map[string]interface{}{
+				"productId": it.ProductID,
+				"quantity":  it.Quantity,
+			})
+		}
+
+		cartReq := map[string]interface{}{
+			"buyerId":         buyerID,
+			"platformId":      cs.platformID,
+			"contactPhone":    ctx.Session.Phone,
+			"deliveryAddress": ctx.Session.Address,
+			"items":           orderItems,
 		}
 
 		resp, err := cs.orderClient.CreateOrderFromCart(cartReq)
 		if err != nil {
-			session.State = models.StateError
+			ctx.Session.State = models.StateError
 			return fmt.Sprintf("❌ Failed to create order: %v", err), nil
 		}
-
-		session.State = models.StateCompleted
+		ctx.Session.State = models.StateCompleted
 		return fmt.Sprintf("%s\n\n🆔 Order ID: %s",
-			cs.stateMachine.GetPrompt(models.StateCompleted, session.OrderDataStruct),
+			cs.stateMachine.GetPrompt(models.StateCompleted, ctx),
 			resp.OrderID), nil
-	} else if cs.parser.IsCancellation(text) {
-		session.State = models.StateIdle
-		session.OrderDataStruct = &models.OrderData{Cart: []models.CartItem{}}
+	}
+
+	if cs.parser.IsCancellation(text) {
+		ctx.Session.State = models.StateIdle
+		ctx.Cart = nil
 		return "🚫 Order cancelled. Type 'START' to begin again.", nil
 	}
 	return "Please reply 'YES' to confirm or 'NO' to cancel.", nil
@@ -238,19 +240,15 @@ func (cs *ConversationService) handleConfirmation(session *models.ConversationSe
 
 func (cs *ConversationService) getOrCreateSession(userID string) (*models.ConversationSession, error) {
 	var session models.ConversationSession
-
-	// Try to find active session
-	err := cs.db.Where("user_id = ? AND state NOT IN ?", userID, []models.ConversationState{
-		models.StateCompleted,
-		models.StateError,
-	}).Where("expires_at > ?", time.Now()).First(&session).Error
-
+	err := cs.db.Where("user_id = ? AND state NOT IN ? AND expires_at > ?",
+		userID,
+		[]models.ConversationState{models.StateCompleted, models.StateError, models.StateProcessing},
+		time.Now(),
+	).First(&session).Error
 	if err == gorm.ErrRecordNotFound {
-		// Create new session
 		session = models.ConversationSession{
 			UserID:    userID,
 			State:     models.StateIdle,
-			OrderData: "",
 			ExpiresAt: time.Now().Add(30 * time.Minute),
 		}
 		if err := cs.db.Create(&session).Error; err != nil {
@@ -259,31 +257,9 @@ func (cs *ConversationService) getOrCreateSession(userID string) (*models.Conver
 	} else if err != nil {
 		return nil, err
 	}
-
-	return &session, nil
-}
-
-func (cs *ConversationService) startNewConversation(session *models.ConversationSession) (string, error) {
-	session.State = models.StateAwaitingProduct
-	session.OrderData = ""
+	// Refresh expiry.
 	session.ExpiresAt = time.Now().Add(30 * time.Minute)
-
-	if err := cs.db.Save(session).Error; err != nil {
-		return "", err
-	}
-
-	return cs.stateMachine.GetPrompt(session.State, nil), nil
-}
-
-func (cs *ConversationService) saveSession(session *models.ConversationSession) error {
-	if session.OrderDataStruct != nil {
-		jsonData, err := json.Marshal(session.OrderDataStruct)
-		if err != nil {
-			return fmt.Errorf("failed to marshal order data: %w", err)
-		}
-		session.OrderData = string(jsonData)
-	}
-	return cs.db.Save(session).Error
+	return &session, nil
 }
 
 func (cs *ConversationService) logMessage(sessionID, userID, direction, message string) {
