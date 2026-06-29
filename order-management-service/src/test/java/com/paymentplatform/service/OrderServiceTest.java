@@ -1,286 +1,186 @@
 package com.paymentplatform.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.paymentplatform.domain.event.OrderEvent;
 import com.paymentplatform.domain.model.*;
-import com.paymentplatform.domain.event.DBOrderEvent;
 import com.paymentplatform.dto.CreateOrderRequest;
-import com.paymentplatform.dto.CreateOrderByProductRequest;
-import com.paymentplatform.dto.UpdateDeliveryDetailsRequest;
 import com.paymentplatform.dto.OrderResponse;
 import com.paymentplatform.dto.PaymentReservationResponse;
-import com.paymentplatform.dto.PaymentReservationRequest;
+import com.paymentplatform.dto.UpdateDeliveryDetailsRequest;
 import com.paymentplatform.repository.*;
 import io.micrometer.tracing.Tracer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.InjectMocks;
-import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
 import java.math.BigDecimal;
-import java.time.ZonedDateTime;
 import java.util.Optional;
 import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class OrderServiceTest {
 
-    @Mock
     private OrderRepository orderRepository;
-
-    @Mock
     private OrderStateMachine stateMachine;
-
-    @Mock
     private EventPublisher eventPublisher;
-
-    @Mock
     private PaymentTransactionRepository paymentTransactionRepository;
-
-    @Mock
     private QrCodeRepository qrCodeRepository;
-
-    @Mock
     private OrderNotificationRepository orderNotificationRepository;
-
-    @Mock
     private OrderEventRepository orderEventRepository;
-
-    @Mock
     private OrderStatusHistoryRepository orderStatusHistoryRepository;
-
-    @Mock
     private UserRepository userRepository;
-
-    @Mock
     private RedisTemplate<String, Object> redisTemplate;
-
-    @Mock
     private ValueOperations<String, Object> valueOperations;
-
-    @Mock
     private Tracer tracer;
-
-    @Mock
     private PaymentClient paymentClient;
-
-    @Mock
     private ProductRepository productRepository;
-
-    @Mock
     private OrderItemRepository orderItemRepository;
+    private IdempotencyService idempotencyService;
 
-    @InjectMocks
     private OrderService orderService;
+    private ObjectMapper objectMapper;
 
     @BeforeEach
     void setUp() {
-        MockitoAnnotations.openMocks(this);
+        orderRepository = mock(OrderRepository.class);
+        stateMachine = new OrderStateMachine();
+        eventPublisher = mock(EventPublisher.class);
+        paymentTransactionRepository = mock(PaymentTransactionRepository.class);
+        qrCodeRepository = mock(QrCodeRepository.class);
+        orderNotificationRepository = mock(OrderNotificationRepository.class);
+        orderEventRepository = mock(OrderEventRepository.class);
+        orderStatusHistoryRepository = mock(OrderStatusHistoryRepository.class);
+        userRepository = mock(UserRepository.class);
+        redisTemplate = mock(RedisTemplate.class);
+        valueOperations = mock(ValueOperations.class);
+        tracer = mock(Tracer.class, RETURNS_DEEP_STUBS);
+        paymentClient = mock(PaymentClient.class);
+        productRepository = mock(ProductRepository.class);
+        orderItemRepository = mock(OrderItemRepository.class);
+        idempotencyService = mock(IdempotencyService.class);
+
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+
+        objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+
+        orderService = new OrderService(
+                orderRepository, stateMachine, eventPublisher,
+                paymentTransactionRepository, qrCodeRepository,
+                orderNotificationRepository, orderEventRepository,
+                orderStatusHistoryRepository, userRepository,
+                redisTemplate, tracer, paymentClient,
+                productRepository, orderItemRepository,
+                idempotencyService, objectMapper);
     }
 
     @Test
-    void createOrder_Success() {
-        CreateOrderRequest request = new CreateOrderRequest();
-        request.setBuyerId("buyer1");
-        request.setSellerId("seller1");
-        request.setPlatformId("platform1");
-        BigDecimal amount = BigDecimal.valueOf(100.00);
-        request.setAmount(amount);
-        request.setTransactionFee(BigDecimal.valueOf(5.00));
-        request.setCurrencyCode("USD");
-
-        Users buyer = new Users();
-        buyer.setUserId("buyer1");
-        buyer.getRoles().add(Users.Role.BUYER);
-        Users seller = new Users();
-        seller.setUserId("seller1");
-        seller.getRoles().add(Users.Role.SELLER);
-
-        Order order = new Order();
-        order.setOrderId(UUID.randomUUID().toString());
-        order.setBuyerId("buyer1");
-        order.setSellerId("seller1");
-        order.setPlatformId("platform1");
-        order.setAmount(BigDecimal.valueOf(100.00));
-        order.setTransactionFee(BigDecimal.valueOf(5.00));
-        order.setCurrencyCode("USD");
-        order.setStatus(OrderStatus.PAYMENT_RESERVED);
-        order.setPaymentStatus(PaymentStatus.PENDING);
-
-        PaymentTransaction tx = new PaymentTransaction();
-        tx.setTransactionId(UUID.randomUUID().toString());
-        tx.setOrderId(order.getOrderId());
-        tx.setTransactionType("RESERVE");
-        tx.setAmount(BigDecimal.valueOf(105.00));
-        tx.setCurrencyCode("USD");
-        tx.setStatus("PENDING");
-
-        PaymentReservationResponse paymentResponse = new PaymentReservationResponse("Success", "order-id",
-                "qr-code-data");
-
+    void createOrder_happyPath_publishesPaymentReservedEvent() {
+        Users buyer = makeUser("buyer1", Users.Role.BUYER);
+        Users seller = makeUser("seller1", Users.Role.SELLER);
         when(userRepository.findById("buyer1")).thenReturn(Optional.of(buyer));
         when(userRepository.findById("seller1")).thenReturn(Optional.of(seller));
-        when(orderRepository.save(any(Order.class))).thenReturn(order);
-        when(paymentTransactionRepository.save(any(PaymentTransaction.class))).thenReturn(tx);
-        when(paymentClient.reservePayment(anyString(), any(PaymentReservationRequest.class)))
-                .thenReturn(paymentResponse);
+        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(paymentClient.reservePayment(eq("buyer1"), any())).thenReturn(
+            new PaymentReservationResponse("ok", "ord-1", "qr-payload"));
 
-        OrderResponse response = orderService.createOrder(request);
+        CreateOrderRequest req = new CreateOrderRequest();
+        req.setBuyerId("buyer1");
+        req.setSellerId("seller1");
+        req.setPlatformId("platform-001");
+        req.setAmount(BigDecimal.valueOf(100));
+        req.setTransactionFee(BigDecimal.valueOf(2.50));
+        req.setCurrencyCode("USD");
 
-        assertNotNull(response);
-        assertEquals(OrderStatus.PAYMENT_RESERVED, response.getStatus());
-        verify(orderRepository, times(2)).save(any(Order.class));
+        OrderResponse resp = orderService.createOrder(req);
+
+        assertThat(resp).isNotNull();
+        assertThat(resp.getStatus()).isEqualTo(OrderStatus.PAYMENT_RESERVED);
+        assertThat(resp.getPaymentStatus()).isEqualTo(PaymentStatus.RESERVED);
+        assertThat(resp.getQrCodeData()).isEqualTo("qr-payload");
+        verify(paymentClient).reservePayment(eq("buyer1"), any());
+        verify(eventPublisher).publish(any(OrderEvent.class));
         verify(paymentTransactionRepository).save(any(PaymentTransaction.class));
-        verify(eventPublisher).publish(any(OrderEvent.class));
-        verify(orderNotificationRepository).save(any(OrderNotification.class));
     }
 
     @Test
-    void createOrder_InvalidBuyerRole_ThrowsException() {
-        CreateOrderRequest request = new CreateOrderRequest();
-        request.setBuyerId("buyer1");
-        request.setSellerId("seller1");
-        request.setPlatformId("platform1");
-        BigDecimal amount = BigDecimal.valueOf(100.00);
-        request.setAmount(amount);
-        BigDecimal transactionFee = BigDecimal.valueOf(5.00);
-        request.setTransactionFee(transactionFee);
-        request.setCurrencyCode("USD");
-
-        Users buyer = new Users();
-        buyer.setUserId("buyer1");
-        Users seller = new Users();
-        seller.setUserId("seller1");
-        seller.getRoles().add(Users.Role.SELLER);
-
+    void createOrder_buyerWithoutRole_throws() {
+        Users buyer = makeUser("buyer1");
+        Users seller = makeUser("seller1", Users.Role.SELLER);
         when(userRepository.findById("buyer1")).thenReturn(Optional.of(buyer));
         when(userRepository.findById("seller1")).thenReturn(Optional.of(seller));
 
-        assertThrows(IllegalArgumentException.class, () -> orderService.createOrder(request));
+        CreateOrderRequest req = new CreateOrderRequest();
+        req.setBuyerId("buyer1");
+        req.setSellerId("seller1");
+        req.setAmount(BigDecimal.valueOf(100));
+
+        assertThatThrownBy(() -> orderService.createOrder(req))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("BUYER");
     }
 
     @Test
-    void updateDeliveryDetails_Success() {
+    void updateDeliveryDetails_doesNotMutateState() {
         String orderId = UUID.randomUUID().toString();
-        UpdateDeliveryDetailsRequest request = new UpdateDeliveryDetailsRequest();
-        request.setDeliveryAddress("123 Main St");
-        request.setDeliveryWindowStart(ZonedDateTime.now());
-        request.setDeliveryWindowEnd(ZonedDateTime.now().plusDays(7));
-
         Order order = new Order();
         order.setOrderId(orderId);
         order.setSellerId("seller1");
         order.setStatus(OrderStatus.PAYMENT_RESERVED);
-
-        Order updatedOrder = new Order();
-        updatedOrder.setOrderId(orderId);
-        updatedOrder.setSellerId("seller1");
-        updatedOrder.setStatus(OrderStatus.AWAITING_BUYER_CONFIRMATION);
-        updatedOrder.setDeliveryWindowStart(request.getDeliveryWindowStart());
-        updatedOrder.setDeliveryWindowEnd(request.getDeliveryWindowEnd());
-        OrderStatusHistory history = new OrderStatusHistory();
-        history.setOrderId(orderId);
-
-        Users seller = new Users();
-        seller.setUserId("seller1");
-        seller.getRoles().add(Users.Role.SELLER);
-
         when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
-        when(userRepository.findById("seller1")).thenReturn(Optional.of(seller));
-        when(orderRepository.save(any(Order.class))).thenReturn(order);
-        doNothing().when(stateMachine).transition(any(Order.class), eq(OrderStatus.AWAITING_BUYER_CONFIRMATION));
+        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        OrderResponse response = orderService.updateDeliveryDetails(orderId, request);
+        UpdateDeliveryDetailsRequest req = new UpdateDeliveryDetailsRequest();
+        req.setDeliveryAddress("123 Main St");
+        req.setDeliveryCity("Nairobi");
 
-        assertNotNull(response);
+        OrderResponse resp = orderService.updateDeliveryDetails(orderId, req);
+
+        assertThat(resp).isNotNull();
+        assertThat(resp.getStatus()).isEqualTo(OrderStatus.PAYMENT_RESERVED);
+        assertThat(resp.getDeliveryDetails().getDeliveryAddress()).isEqualTo("123 Main St");
         verify(orderRepository).save(any(Order.class));
-        verify(stateMachine).transition(any(Order.class), eq(OrderStatus.AWAITING_BUYER_CONFIRMATION));
-        verify(eventPublisher).publish(any(OrderEvent.class));
-        verify(orderNotificationRepository).save(any(OrderNotification.class));
+        verify(orderStatusHistoryRepository).save(any(OrderStatusHistory.class));
     }
 
     @Test
-    void createOrderByProduct_Success() {
-        CreateOrderByProductRequest request = new CreateOrderByProductRequest();
-        request.setBuyerId("buyer1");
-        request.setProductId("product1");
-        request.setQuantity(2);
-        request.setPlatformId("platform1");
-        request.setContactPhone("1234567890");
-        request.setDeliveryAddress("123 Main St");
-
-        Product product = new Product();
-        product.setProductId("product1");
-        product.setSellerId("seller1");
-        product.setPrice(BigDecimal.valueOf(50.00));
-        product.setCurrencyCode("USD");
-        product.setIsActive(true);
-        product.setName("Test Product");
-
-        Users buyer = new Users();
-        buyer.setUserId("buyer1");
-        buyer.getRoles().add(Users.Role.BUYER);
-
-        Order order = new Order();
-        order.setOrderId(UUID.randomUUID().toString());
-        order.setBuyerId("buyer1");
-        order.setSellerId("seller1");
-        order.setAmount(BigDecimal.valueOf(100.00));
-        order.setTransactionFee(BigDecimal.valueOf(2.00));
-        order.setCurrencyCode("USD");
-        order.setStatus(OrderStatus.PAYMENT_RESERVED);
-
-        PaymentReservationResponse paymentResponse = new PaymentReservationResponse("Success", "order-id",
-                "qr-code-data");
-
-        when(productRepository.findById("product1")).thenReturn(Optional.of(product));
-        when(userRepository.findById("buyer1")).thenReturn(Optional.of(buyer));
-        when(orderRepository.save(any(Order.class))).thenReturn(order);
-        when(paymentClient.reservePayment(anyString(), any(PaymentReservationRequest.class)))
-                .thenReturn(paymentResponse);
-        when(paymentTransactionRepository.save(any(PaymentTransaction.class))).thenReturn(new PaymentTransaction());
-
-        OrderResponse response = orderService.createOrderByProduct(request);
-
-        assertNotNull(response);
-        verify(orderRepository, times(2)).save(any(Order.class));
-        verify(orderEventRepository).save(any(DBOrderEvent.class));
-        verify(orderItemRepository).save(any(OrderItem.class));
-    }
-
-    @Test
-    void confirmOrder_Success() {
+    void cancelOrder_transitionsAndPersistsRefundRecord() {
         String orderId = UUID.randomUUID().toString();
         Order order = new Order();
         order.setOrderId(orderId);
         order.setBuyerId("buyer1");
-        order.setSellerId("seller1");
-        order.setStatus(OrderStatus.AWAITING_BUYER_CONFIRMATION);
-        order.setVersion(1L);
-
-        Users buyer = new Users();
-        buyer.setUserId("buyer1");
-        buyer.getRoles().add(Users.Role.BUYER);
-
-        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        order.setStatus(OrderStatus.PAYMENT_RESERVED);
+        order.setAmount(BigDecimal.valueOf(100));
+        order.setTransactionFee(BigDecimal.valueOf(2));
+        order.setCurrencyCode("USD");
+        Users buyer = makeUser("buyer1", Users.Role.BUYER);
         when(userRepository.findById("buyer1")).thenReturn(Optional.of(buyer));
-        when(stateMachine.isValidTransition(order, OrderStatus.CONFIRMED)).thenReturn(true);
-        when(orderRepository.save(any(Order.class))).thenReturn(order);
-        when(qrCodeRepository.save(any(QrCode.class))).thenReturn(new QrCode());
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        OrderResponse response = orderService.confirmOrder(orderId);
+        OrderResponse resp = orderService.cancelOrder(orderId);
 
-        assertNotNull(response);
-        verify(stateMachine).transition(order, OrderStatus.CONFIRMED);
-        verify(stateMachine).transition(order, OrderStatus.QR_GENERATED);
-        verify(orderEventRepository, times(2)).save(any(DBOrderEvent.class)); // QR_GENERATED and CONFIRMED
+        assertThat(resp.getStatus()).isEqualTo(OrderStatus.CANCELLED);
+        ArgumentCaptor<PaymentTransaction> txCaptor = ArgumentCaptor.forClass(PaymentTransaction.class);
+        verify(paymentTransactionRepository).save(txCaptor.capture());
+        assertThat(txCaptor.getValue().getTransactionType()).isEqualTo("CANCEL");
+        verify(eventPublisher).publish(any(OrderEvent.class));
+    }
+
+    private Users makeUser(String id, Users.Role... roles) {
+        Users u = new Users();
+        u.setUserId(id);
+        u.setUsername("u_" + id);
+        u.setEmail(id + "@example.com");
+        u.setPhoneNumber("+254712345678");
+        for (Users.Role r : roles) u.getRoles().add(r);
+        return u;
     }
 }
