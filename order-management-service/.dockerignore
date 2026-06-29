@@ -4,6 +4,11 @@ target/
 mvnw
 mvnw.cmd
 
+# Env files - secrets must NEVER enter an image
+.env
+.env.*
+*.env.local
+
 # IDE files
 .idea/
 *.iml

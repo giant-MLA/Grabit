@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: "maven"
+    directory: "/order-management-service"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "gomod"
+    directories:
+      - "/payment-gateway-service"
+      - "/notification-service"
+      - "/chat-integration-service"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "pip"
+    directory: "/qr-code-service"
+    schedule:
+      interval: "weekly"

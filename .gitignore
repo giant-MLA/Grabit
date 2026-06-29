@@ -1,0 +1,38 @@
+# Build artefacts
+order-management-service/target/
+order-management-service/.idea/
+order-management-service/.env
+order-management-service/system1.png
+
+payment-gateway-service/bin/
+payment-gateway-service/-p/
+payment-gateway-service/.idea/
+payment-gateway-service/kafka-data/
+payment-gateway-service/.env
+payment-gateway-service/payment-gateway-service.exe
+
+notification-service/.env
+notification-service/notification-service.exe
+
+qr-code-service/__pycache__/
+qr-code-service/.pytest_cache/
+qr-code-service/*.egg-info/
+
+chat-integration-service/.env
+
+# Editor / IDE
+.vscode/
+.idea/
+
+# Local secrets - NEVER commit
+.env
+*.env.local
+*.env.production
+**/secrets.yaml
+
+# Go build cache
+go.sum
+
+# Generated targets
+system.mmd
+k8s/overlays/**/kustomization.yaml.lock
