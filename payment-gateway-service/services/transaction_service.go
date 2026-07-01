@@ -105,7 +105,12 @@ func (s *TransactionService) ReserveDeliveryPayment(
 		}
 	}()
 
-	total, err := decimalAdd(decimalAdd(declaredValueStr, deliveryCostStr), feeStr)
+	subtotal, err := decimalAdd(declaredValueStr, deliveryCostStr)
+	if err != nil {
+		tx.Rollback()
+		return "", err
+	}
+	total, err := decimalAdd(subtotal, feeStr)
 	if err != nil {
 		tx.Rollback()
 		return "", err
@@ -131,7 +136,10 @@ func (s *TransactionService) ReserveDeliveryPayment(
 		DeclaredValue:  declaredValueStr,
 		DeliveryCost:   deliveryCostStr,
 		Currency:       currency,
-		Amount:         decimalAdd(declaredValueStr, deliveryCostStr),
+		Amount: func() string {
+			s, _ := decimalAdd(declaredValueStr, deliveryCostStr)
+			return s
+		}(),
 		TransactionFee: feeStr,
 		TotalAmount:    total,
 		Type:           models.TxDelivery,
@@ -160,7 +168,7 @@ func (s *TransactionService) ReserveDeliveryPayment(
 	if err := tx.Commit().Error; err != nil {
 		return "", err
 	}
-	return transaction.ID, nil
+	return fmt.Sprintf("%d", transaction.ID), nil
 }
 
 // ReleaseDeliveryEscrow is called when the order-management service publishes
