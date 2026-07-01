@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/paymentplatform/payment-gateway-service/config"
 	"github.com/paymentplatform/payment-gateway-service/database"
+	pkgbasst "github.com/paymentplatform/payment-gateway-service/internal/basst"
 	"github.com/paymentplatform/payment-gateway-service/handlers"
 	"github.com/paymentplatform/payment-gateway-service/middleware"
 	"github.com/paymentplatform/payment-gateway-service/models"
@@ -49,6 +50,16 @@ func main() {
 		log.Fatalf("kafka producer: %v", err)
 	}
 	defer producer.Close()
+
+	// BASST dual-write adapter + SDK bridge used by BasstAuthMiddleware.
+	basstCfg := pkgbasst.Load()
+	basstMirror := pkgbasst.New(basstCfg, nil)
+	if basstCfg.Enabled {
+		appLogger.Infof("BASST dual-write enabled: base=%s client=%s", basstCfg.BaseURL, basstCfg.ClientID)
+	} else {
+		appLogger.Info("BASST dual-write disabled (BASST_ENABLED!=true) \xE2\x80\x94 using dev auth")
+	}
+	basstSDK := basstMirror.SDKClient() // nil when disabled
 	transactionService := services.NewTransactionService(db, walletService, producer, cfg)
 	deliveryCalculator := services.NewDeliveryCostCalculator()
 	deliveryHandler := handlers.NewDeliveryHandler(deliveryCalculator, transactionService)
@@ -92,7 +103,7 @@ func main() {
 	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	authorized := r.Group("/")
-	authorized.Use(middleware.AuthMiddleware(cfg.JWTSecret))
+	authorized.Use(middleware.BasstAuthMiddleware(basstSDK, !basstCfg.Enabled))
 	{
 		authorized.POST("/wallets/:userId", walletHandler.CreateWallet)
 		authorized.GET("/wallets/:userId", walletHandler.GetWallet)

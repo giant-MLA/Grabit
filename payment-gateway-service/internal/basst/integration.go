@@ -175,6 +175,22 @@ func (c *Client) Get(ctx context.Context, holdID string) (*pkgbasst.Hold, error)
 	return c.inner.Holdoff.Get(ctx, bearer, holdID)
 }
 
+// SDKClient exposes the underlying SDK client so middleware modules
+// (notably BasstAuthMiddleware) can construct themselves directly.
+// Returns nil when the adapter is in dev mode.
+func (c *Client) SDKClient() *pkgbasst.Client {
+	return c.inner
+}
+
+// VerifyBearer exposes the SDK's RS256 verify for the same use case.
+// Returns the parsed claims map on success, an error when disabled.
+func (c *Client) VerifyBearer(ctx context.Context, bearer string) (map[string]any, error) {
+	if c.inner == nil {
+		return nil, errors.New("basst: client disabled")
+	}
+	return c.inner.Identity.VerifyBearer(ctx, bearer)
+}
+
 // helpers
 
 func getEnv(k, def string) string {
