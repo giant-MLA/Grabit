@@ -23,6 +23,7 @@
     <properties>
         <!-- Java Version - consistent throughout -->
         <java.version>21</java.version>
+        <basst-sdk.version>0.0.1-SNAPSHOT</basst-sdk.version>
         <maven.compiler.source>21</maven.compiler.source>
         <maven.compiler.target>21</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -319,6 +320,12 @@
             <version>0.12.6</version>
             <scope>runtime</scope>
         </dependency>
+
+        <!-- BASST vendor SDK \xE2\x80\x94 single source of truth for money + identity -->
+        <dependency>
+            <groupId>com.basst</groupId>
+            <artifactId>basst-sdk</artifactId>
+        </dependency>
     </dependencies>
 
     <dependencyManagement>
@@ -337,6 +344,11 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
+            <dependency>
+                <groupId>com.basst</groupId>
+                <artifactId>basst-sdk</artifactId>
+                <version>${basst-sdk.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -353,6 +365,12 @@
             <snapshots>
                 <enabled>false</enabled>
             </snapshots>
+        </repository>
+        <repository>
+            <id>basst-local</id>
+            <name>BASST SDK local file repo</name>
+            <url>file://${project.basedir}/../../basst-sdk-java/target</url>
+            <layout>default</layout>
         </repository>
     </repositories>
 

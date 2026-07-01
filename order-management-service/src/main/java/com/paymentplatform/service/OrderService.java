@@ -28,6 +28,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -58,6 +59,15 @@ public class OrderService {
     private final UserRepository userRepository;
     private final RedisTemplate<String, Object> redisTemplate;
     private final PaymentClient paymentClient;
+    private final Tracer tracer;
+    /**
+     * Optional Phase 1 dual-write bridge. {@code @Autowired(required = false)}
+     * so existing tests can construct {@code OrderService} without the
+     * BASST context; in production Spring wires this in via the {@code
+     * BasstConfig} bean.
+     */
+    @Autowired(required = false)
+    private com.paymentplatform.config.BasstBridge basstBridge;
     private final Tracer tracer;
     private final ProductRepository productRepository;
     private final OrderItemRepository orderItemRepository;
@@ -405,6 +415,24 @@ public class OrderService {
                 order.getBuyerId(), "Order delivered", null);
         eventPublisher.publish(new OrderEvent(order.getOrderId(), order.getBuyerId(), order.getSellerId(),
                 order.getAmount(), order.getTransactionFee(), OrderStatus.DELIVERED));
+
+        // Phase 1 dual-write: mirror the release into BASST. The local
+        // ledger remains authoritative; BASST becomes primary in Phase 2.
+        // The hold_id is preserved on the order's PaymentTransaction row
+        // (set during createOrder's mirror) and read off the latest RESERVED
+        // tx record.
+        if (basstBridge != null) {
+            try {
+                PaymentTransaction reserved = paymentTransactionRepository
+                        .findByOrderIdAndStatus(order.getOrderId(), "RESERVED");
+                if (reserved != null && reserved.getTransactionId() != null
+                        && reserved.getTransactionId().startsWith("basst_")) {
+                    basstBridge.mirrorCapture(reserved.getTransactionId(), null,
+                            "capture-" + order.getOrderId());
+                }
+            } catch (Exception ignored) { /* best-effort */ }
+        }
+
         return mapToOrderResponse(order);
     }
 
@@ -488,6 +516,20 @@ public class OrderService {
 
         saveNotification(order.getBuyerId(), order.getOrderId(), "ORDER_REFUNDED", "BUYER",
                 "Order refunded: " + order.getOrderId() + ". Reason: " + refundReason);
+
+        // Phase 1 dual-write: mirror the refund into BASST. Best-effort.
+        if (basstBridge != null) {
+            try {
+                PaymentTransaction reserved = paymentTransactionRepository
+                        .findByOrderIdAndStatus(order.getOrderId(), "RESERVED");
+                if (reserved != null && reserved.getTransactionId() != null
+                        && reserved.getTransactionId().startsWith("basst_")) {
+                    basstBridge.mirrorVoid(reserved.getTransactionId(), refundReason,
+                            "void-" + order.getOrderId());
+                }
+            } catch (Exception ignored) { /* best-effort */ }
+        }
+
         return mapToOrderResponse(order);
     }
 

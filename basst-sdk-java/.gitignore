@@ -1,0 +1,8 @@
+target/
+*.class
+.classpath
+.project
+.settings/
+.idea/
+*.iml
+hs_err_pid*
