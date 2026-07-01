@@ -234,4 +234,9 @@ public class CreatePackageRequest {
 
     public String getMerchantSellerId() { return merchantSellerId; }
     public void setMerchantSellerId(String merchantSellerId) { this.merchantSellerId = merchantSellerId; }
+
+    public String getDriverUserId() { return driverUserId; }
+    public void setDriverUserId(String driverUserId) { this.driverUserId = driverUserId; }
+
+    private String driverUserId;
 }

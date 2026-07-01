@@ -2,6 +2,7 @@ package com.paymentplatform.config;
 
 import com.paymentplatform.domain.model.Users;
 import com.paymentplatform.repository.UserRepository;
+import com.paymentplatform.security.BasstJwtAuthFilter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -33,16 +34,19 @@ public class SecurityConfig {
 
     private final UserRepository userRepository;
     private final String jwtSecret;
+    private final BasstJwtAuthFilter basstJwtAuthFilter;
 
-    public SecurityConfig(UserRepository userRepository, @Value("${jwt.secret}") String jwtSecret) {
+    public SecurityConfig(UserRepository userRepository,
+                          @Value("${jwt.secret}") String jwtSecret,
+                          BasstJwtAuthFilter basstJwtAuthFilter) {
         this.userRepository = userRepository;
         this.jwtSecret = jwtSecret;
+        this.basstJwtAuthFilter = basstJwtAuthFilter;
     }
 
     /**
-     * Production profile: every non-public request requires a valid HS256 JWT
-     * whose `sub` claim resolves to a {@link Users} in the repository. The
-     * user's roles become Spring Security authorities ({@code ROLE_BUYER}, etc).
+     * Production profile: every non-public request requires a valid BASST-
+     * issued RS256 JWT verified by {@link BasstJwtAuthFilter}.
      */
     @Bean
     @Profile("!dev & !test")
@@ -56,7 +60,8 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/auth/dev-token").permitAll()  // dev-only token mint
                 .requestMatchers("/webhook/**").permitAll()
                 .anyRequest().authenticated())
-            .oauth2ResourceServer(oauth -> oauth.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())));
+            .addFilterBefore(basstJwtAuthFilter,
+                org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 
