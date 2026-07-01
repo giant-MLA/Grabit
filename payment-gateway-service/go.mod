@@ -3,8 +3,10 @@ module github.com/paymentplatform/payment-gateway-service
 go 1.24.0
 
 require (
+	github.com/basst/basst/sdk/go v0.0.0-00010101000000-000000000000
 	github.com/gin-gonic/gin v1.10.1
 	github.com/golang-jwt/jwt/v5 v5.2.1
+	github.com/google/uuid v1.6.0
 	github.com/lib/pq v1.10.9
 	github.com/pressly/goose/v3 v3.22.1
 	github.com/prometheus/client_golang v1.20.5
@@ -64,3 +66,5 @@ require (
 	google.golang.org/protobuf v1.34.2 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+replace github.com/basst/basst/sdk/go => ../basst-sdk/go
