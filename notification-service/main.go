@@ -76,11 +76,18 @@ func main() {
 	defer cancel()
 	go services.RunRetryLoop(ctx, db, notifSvc, logger, 30*time.Second)
 
+	// Seed default package-delivery templates so the dash_ride flow has
+	// something to render against on first boot.
+	if err := services.SeedDeliveryTemplates(db, templateSvc); err != nil {
+		logger.Warnf("delivery template seed failed: %v", err)
+	}
+
 	r := gin.Default()
 	r.Use(mw.CORSMiddleware())
 	r.Use(mw.Timeout(30 * time.Second))
 
 	notificationHandler := handlers.NewNotificationHandler(notifSvc)
+	deliveryNotificationHandler := handlers.NewDeliveryNotificationHandler(notifSvc)
 	devTokenHandler := handlers.NewDevTokenHandler(cfg.JWTSecret)
 
 	r.GET("/health", handlers.HealthCheck)
@@ -96,6 +103,10 @@ func main() {
 		authorized.POST("/templates", notificationHandler.CreateTemplate)
 		authorized.GET("/templates/:id", notificationHandler.GetTemplate)
 		authorized.PUT("/templates/:id", notificationHandler.UpdateTemplate)
+
+		// Package delivery notifications (called by order-management-service
+		// or by the internal Kafka consumer).
+		authorized.POST("/delivery/notifications", deliveryNotificationHandler.Send)
 	}
 
 	logger.Infof("listening on %s", cfg.ServerAddress)

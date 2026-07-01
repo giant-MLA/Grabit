@@ -8,6 +8,8 @@ import com.google.zxing.client.j2se.MatrixToImageWriter;
 import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 
+import com.basst.sdk.Models;
+import com.paymentplatform.config.BasstBridge;
 import com.paymentplatform.domain.event.DBOrderEvent;
 import com.paymentplatform.domain.event.OrderEvent;
 import com.paymentplatform.domain.model.*;
@@ -158,6 +160,45 @@ public class OrderService {
         reserveTx.setCurrencyCode(order.getCurrencyCode());
         reserveTx.setStatus("RESERVED");
         paymentTransactionRepository.save(reserveTx);
+
+        // Phase 1 dual-write: mirror the local reserve into BASST so the
+        // completeOrder / refundOrder downstream holds are visible from
+        // the same Id. On success the row's transactionId gets a
+        // "basst_<hold_id>" prefix; failures keep the local UUID and the
+        // prefix-check in completeOrder/refundOrder simply skips.
+        if (basstBridge != null) {
+            try {
+                String totalAmount = order.getAmount().add(order.getTransactionFee()).toPlainString();
+                String currency = order.getCurrencyCode();
+                java.util.List<Models.Split> splits = new java.util.ArrayList<>();
+                if (order.getSellerId() != null && order.getAmount() != null && order.getAmount().signum() > 0) {
+                    splits.add(new Models.Split(order.getSellerId(), order.getAmount().toPlainString(),
+                            "MERCHANT", null));
+                }
+                if (order.getTransactionFee() != null && order.getTransactionFee().signum() > 0
+                        && "00000000-0000-0000-0000-000000000001".equals(order.getSellerId())) {
+                    splits.add(new Models.Split(order.getSellerId(),
+                            order.getTransactionFee().toPlainString(), "PLATFORM", null));
+                }
+                java.util.Map<String, Object> metadata = new java.util.HashMap<>();
+                metadata.put("order_id", order.getOrderId());
+                metadata.put("phase", "1");
+                String holdId = basstBridge.mirrorAuthorize(
+                        order.getBuyerId(),
+                        totalAmount,
+                        currency,
+                        splits,
+                        "reserve-" + order.getOrderId(),
+                        metadata);
+                if (holdId != null) {
+                    reserveTx.setTransactionId("basst_" + holdId);
+                    paymentTransactionRepository.save(reserveTx);
+                    order.setTransactionId(reserveTx.getTransactionId());
+                }
+            } catch (Exception e) {
+                // best-effort: keep the local UUID
+            }
+        }
 
         order.setTransactionId(reserveTx.getTransactionId());
         order.setQrCodeData(paymentResponse.getQrCode());

@@ -46,6 +46,7 @@ const (
 	TxRelease   TransactionType = "RELEASE"
 	TxRefund    TransactionType = "REFUND"
 	TxCancel    TransactionType = "CANCEL"
+	TxDelivery  TransactionType = "DELIVERY" // marks a row as a package-delivery escrow
 )
 
 // Transaction represents an immutable escrow movement.
@@ -55,8 +56,17 @@ type Transaction struct {
 	UpdatedAt      time.Time         `json:"updated_at"`
 	DeletedAt      gorm.DeletedAt    `gorm:"index" json:"-"`
 	OrderID        string            `gorm:"not null;index" json:"order_id"`
-	UserID         string            `gorm:"not null;index" json:"user_id"` // the wallet being debited (buyer)
-	SellerID       string            `gorm:"index" json:"seller_id"`        // the wallet being credited on release
+	UserID         string            `gorm:"not null;index" json:"user_id"` // the wallet being debited (buyer/sender)
+	SellerID       string            `gorm:"index" json:"seller_id"`        // merchant wallet on release (when applicable)
+
+	// Package-delivery specific fields. For non-delivery orders these stay
+	// zero; for delivery orders (Type=TxDelivery) they carry the split that
+	// happens on QR_SCANNED release.
+	DriverID            string `gorm:"index" json:"driver_id,omitempty"`            // wallet credited the delivery_cost
+	DeclaredValue       string `gorm:"type:numeric(19,4);default:0" json:"declared_value"` // merchant payout portion
+	DeliveryCost        string `gorm:"type:numeric(19,4);default:0" json:"delivery_cost"`  // driver payout portion
+	Currency            string `gorm:"type:varchar(8);default:'USD'" json:"currency"`
+
 	Amount         string            `gorm:"type:numeric(19,4);not null" json:"amount"`
 	TransactionFee string            `gorm:"type:numeric(19,4);default:0" json:"transaction_fee"`
 	TotalAmount    string            `gorm:"type:numeric(19,4);not null" json:"total_amount"`

@@ -54,6 +54,30 @@ public class EventPublisher {
         }
     }
 
+    /**
+     * Publishes a raw event payload (used by package-delivery events that
+     * carry delivery-specific fields the base {@link OrderEvent} doesn't
+     * model, e.g. driver id, recipient phone, tracking number). The Kafka
+     * topic is the same {@code order-events} so existing consumers
+     * (payment-gateway, notification) keep working.
+     */
+    public void publishRaw(String key, Map<String, Object> payload) {
+        try {
+            String json = objectMapper.writeValueAsString(payload);
+            kafka.send(KafkaConfig.ORDER_EVENTS_TOPIC, key, json)
+                .whenComplete((res, ex) -> {
+                    if (ex != null) {
+                        log.error("Failed to publish raw event for key {}: {}", key, ex.getMessage(), ex);
+                    } else {
+                        log.debug("Published raw event key={} partition={} offset={}",
+                            key, res.getRecordMetadata().partition(), res.getRecordMetadata().offset());
+                    }
+                });
+        } catch (JsonProcessingException e) {
+            log.error("Could not serialise raw event for key {}", key, e);
+        }
+    }
+
     private Map<String, Object> toMap(OrderEvent e) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("eventId", e.getEventId().toString());

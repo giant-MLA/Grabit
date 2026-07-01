@@ -79,6 +79,228 @@ func NewTransactionService(db *gorm.DB, walletService *WalletService, kafkaProdu
 	}
 }
 
+// ReserveDeliveryPayment reserves the (declaredValue + deliveryCost + fee)
+// from the sender's wallet for a package delivery. The transaction row is
+// tagged with Type=TxDelivery and carries DriverID / DeclaredValue /
+// DeliveryCost so the later ReleaseEscrowForDelivery() call can split the
+// held funds into driver + seller payouts.
+//
+// Mirrors ReservePayment's escrow semantics — funds are moved from the
+// sender's wallet balance into the reserved bucket, NOT released to anyone
+// yet. They will be released to driver + seller only when the order-management
+// service publishes PACKAGE_QR_SCANNED on the order-events topic.
+func (s *TransactionService) ReserveDeliveryPayment(
+	senderUserID, driverUserID, merchantSellerID, orderID string,
+	declaredValueStr, deliveryCostStr, feeStr string,
+	currency string,
+) (string, error) {
+	tx := s.db.Begin()
+	if tx.Error != nil {
+		return "", tx.Error
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+			panic(r)
+		}
+	}()
+
+	total, err := decimalAdd(decimalAdd(declaredValueStr, deliveryCostStr), feeStr)
+	if err != nil {
+		tx.Rollback()
+		return "", err
+	}
+
+	if _, err := s.walletService.ReserveFunds(tx, senderUserID, total); err != nil {
+		tx.Rollback()
+		if errors.Is(err, ErrInsufficientFunds) {
+			return "", &TransactionError{Code: "INSUFFICIENT_FUNDS", Message: "insufficient funds in sender wallet"}
+		}
+		return "", err
+	}
+
+	if currency == "" {
+		currency = "TZS"
+	}
+
+	transaction := models.Transaction{
+		OrderID:        orderID,
+		UserID:         senderUserID,
+		SellerID:       merchantSellerID,
+		DriverID:       driverUserID,
+		DeclaredValue:  declaredValueStr,
+		DeliveryCost:   deliveryCostStr,
+		Currency:       currency,
+		Amount:         decimalAdd(declaredValueStr, deliveryCostStr),
+		TransactionFee: feeStr,
+		TotalAmount:    total,
+		Type:           models.TxDelivery,
+		Status:         models.TransactionReserved,
+	}
+	if err := tx.Create(&transaction).Error; err != nil {
+		tx.Rollback()
+		return "", err
+	}
+
+	if err := s.publishEvent(constants.KafkaTopicPaymentEvents, orderID, map[string]any{
+		"orderId":       orderID,
+		"userId":        senderUserID,
+		"driverId":      driverUserID,
+		"sellerId":      merchantSellerID,
+		"deliveryCost":  deliveryCostStr,
+		"declaredValue": declaredValueStr,
+		"fee":           feeStr,
+		"status":        "DELIVERY_RESERVED",
+		"type":          "DELIVERY",
+	}); err != nil {
+		tx.Rollback()
+		return "", err
+	}
+
+	if err := tx.Commit().Error; err != nil {
+		return "", err
+	}
+	return transaction.ID, nil
+}
+
+// ReleaseDeliveryEscrow is called when the order-management service publishes
+// PACKAGE_QR_SCANNED. It looks up the delivery transaction, splits the
+// reserved balance into:
+//   - driver wallet   ← deliveryCost
+//   - merchant wallet ← declaredValue (if > 0 and merchantSellerID set)
+// Any remainder (transactionFee) is kept by the platform — represented by
+// crediting the platform wallet id "PLATFORM".
+func (s *TransactionService) ReleaseDeliveryEscrow(orderID string) error {
+	tx := s.db.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+			panic(r)
+		}
+	}()
+
+	var txn models.Transaction
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("order_id = ? AND status = ? AND type = ?",
+			orderID, models.TransactionReserved, models.TxDelivery).
+		First(&txn).Error; err != nil {
+		tx.Rollback()
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return &TransactionError{
+				Code:    "DELIVERY_NOT_FOUND",
+				Message: "no RESERVED DELIVERY transaction for order " + orderID,
+			}
+		}
+		return err
+	}
+
+	// Driver payout: deliveryCost from sender's reserved → driver wallet.
+	if txn.DriverID != "" && txn.DeliveryCost != "" && txn.DeliveryCost != "0" && txn.DeliveryCost != "0.0000" {
+		if err := s.walletService.ReleaseFundsToSeller(
+			tx, txn.UserID, txn.DriverID, txn.DeliveryCost); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+
+	// Merchant payout: declaredValue from sender's reserved → merchant wallet.
+	// If no merchant is configured (peer-to-peer delivery) the declaredValue
+	// portion is left in reserved for refund handling, OR credited to the
+	// platform wallet — here we credit to platform to keep accounting clean.
+	if txn.DeclaredValue != "" && txn.DeclaredValue != "0" && txn.DeclaredValue != "0.0000" {
+		merchantID := txn.SellerID
+		if merchantID == "" || merchantID == "DASHRIDE" || merchantID == "PLATFORM" {
+			merchantID = "PLATFORM"
+		}
+		if err := s.walletService.ReleaseFundsToSeller(
+			tx, txn.UserID, merchantID, txn.DeclaredValue); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+
+	txn.Status = models.TransactionCompleted
+	if err := tx.Save(&txn).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	if err := s.publishEvent(constants.KafkaTopicPaymentEvents, orderID, map[string]any{
+		"orderId":       orderID,
+		"userId":        txn.UserID,
+		"driverId":      txn.DriverID,
+		"sellerId":      txn.SellerID,
+		"deliveryCost":  txn.DeliveryCost,
+		"declaredValue": txn.DeclaredValue,
+		"status":        "DELIVERY_RELEASED",
+		"type":          "DELIVERY",
+	}); err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	return tx.Commit().Error
+}
+
+// CancelDeliveryEscrow refunds the full reserved amount back to the sender's
+// balance on package cancellation (before DELIVERED). Same code path as
+// CancelTransaction but constrained to delivery-type transactions so we
+// never accidentally refund a non-delivery order through this entrypoint.
+func (s *TransactionService) CancelDeliveryEscrow(orderID string) error {
+	tx := s.db.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+			panic(r)
+		}
+	}()
+
+	var txn models.Transaction
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("order_id = ? AND status = ? AND type = ?",
+			orderID, models.TransactionReserved, models.TxDelivery).
+		First(&txn).Error; err != nil {
+		tx.Rollback()
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return &TransactionError{
+				Code:    "DELIVERY_NOT_FOUND",
+				Message: "no RESERVED DELIVERY transaction for order " + orderID,
+			}
+		}
+		return err
+	}
+
+	if err := s.walletService.RefundToBuyer(tx, txn.UserID, txn.TotalAmount); err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	txn.Status = models.TransactionCancelled
+	if err := tx.Save(&txn).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	if err := s.publishEvent(constants.KafkaTopicPaymentEvents, orderID, map[string]any{
+		"orderId":  orderID,
+		"userId":   txn.UserID,
+		"amount":   txn.TotalAmount,
+		"status":   "DELIVERY_CANCELLED",
+		"type":     "DELIVERY",
+	}); err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	return tx.Commit().Error
+}
+
 // ReservePayment reserves the (amount + fee) from the buyer's wallet and calls
 // the QR service to mint a QR payload.
 func (s *TransactionService) ReservePayment(buyerUserID, sellerUserID, orderID, amountStr, feeStr string) (string, error) {
@@ -242,6 +464,63 @@ func (s *TransactionService) GetTransaction(orderID string) (*models.Transaction
 		return nil, utils.NewErrorWithDetails(utils.ErrInternal, "failed to retrieve transaction", err.Error())
 	}
 	return &t, nil
+}
+
+// AssignDriver records the driver on a RESERVED delivery transaction so the
+// later ReleaseDeliveryEscrow() call has a destination wallet for the
+// delivery_cost payout. Called from the order-management-service when a
+// driver accepts a package.
+//
+// Safe to call multiple times — only the first driver is kept (subsequent
+// assignments are ignored) so a package can't be silently reassigned mid-route.
+func (s *TransactionService) AssignDriver(orderID, driverUserID string) error {
+	tx := s.db.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			tx.Rollback()
+			panic(r)
+		}
+	}()
+
+	var txn models.Transaction
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("order_id = ? AND type = ? AND status = ?",
+			orderID, models.TxDelivery, models.TransactionReserved).
+		First(&txn).Error; err != nil {
+		tx.Rollback()
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return &TransactionError{
+				Code:    "DELIVERY_NOT_FOUND",
+				Message: "no RESERVED DELIVERY transaction for order " + orderID,
+			}
+		}
+		return err
+	}
+
+	if txn.DriverID != "" {
+		// already assigned; keep first assignment idempotent
+		return tx.Commit().Error
+	}
+	txn.DriverID = driverUserID
+	if err := tx.Save(&txn).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	if err := s.publishEvent(constants.KafkaTopicPaymentEvents, orderID, map[string]any{
+		"orderId":  orderID,
+		"driverId": driverUserID,
+		"status":   "DELIVERY_DRIVER_ASSIGNED",
+		"type":     "DELIVERY",
+	}); err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	return tx.Commit().Error
 }
 
 // requestQRCode calls the configured QR service over HTTP, with timeouts.

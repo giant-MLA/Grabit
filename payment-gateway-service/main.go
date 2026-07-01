@@ -50,12 +50,38 @@ func main() {
 	}
 	defer producer.Close()
 	transactionService := services.NewTransactionService(db, walletService, producer, cfg)
+	deliveryCalculator := services.NewDeliveryCostCalculator()
+	deliveryHandler := handlers.NewDeliveryHandler(deliveryCalculator, transactionService)
 
 	walletHandler := handlers.NewWalletHandler(walletService)
 	transactionHandler := handlers.NewTransactionHandler(transactionService)
 
-	// Long-running consumer for order-events (best-effort; failures only logged).
-	services.StartOrderEventsConsumer(cfg, nil)
+	// Long-running consumer for order-events. The handler triggers escrow
+	// release when PACKAGE_QR_SCANNED arrives, matching the dash_ride
+	// recipient-scan flow on top of the standard OrderEvent DELIVERED.
+	services.StartOrderEventsConsumer(cfg, func(event map[string]any) {
+		status, _ := event["status"].(string)
+		orderID, _ := event["orderId"].(string)
+		packageID, _ := event["packageId"].(string)
+		if orderID == "" {
+			return
+		}
+		// Package QR scan triggers escrow release.
+		if status == "PACKAGE_QR_SCANNED" || (packageID != "" && status == "DELIVERED") {
+			if err := transactionService.ReleaseDeliveryEscrow(orderID); err != nil {
+				appLogger.Errorf("release delivery escrow failed for order %s: %v", orderID, err)
+			} else {
+				appLogger.Infof("Released delivery escrow for order %s (package %s)", orderID, packageID)
+			}
+			return
+		}
+		// Package cancellation refunds escrow.
+		if status == "PACKAGE_CANCELLED" {
+			if err := transactionService.CancelDeliveryEscrow(orderID); err != nil {
+				appLogger.Errorf("cancel delivery escrow failed for order %s: %v", orderID, err)
+			}
+		}
+	})
 
 	r := gin.Default()
 	r.Use(middleware.CORSMiddleware())
@@ -71,6 +97,12 @@ func main() {
 		authorized.POST("/wallets/:userId", walletHandler.CreateWallet)
 		authorized.GET("/wallets/:userId", walletHandler.GetWallet)
 		authorized.POST("/wallets/:userId/reserve", transactionHandler.ReservePayment)
+
+		// Package delivery endpoints (dash_ride "Send a Package" flow)
+		authorized.POST("/delivery/quote", deliveryHandler.QuoteDelivery)
+		authorized.POST("/wallets/:userId/delivery/reserve", deliveryHandler.ReserveDeliveryPayment)
+		authorized.POST("/delivery/:orderId/assign-driver", deliveryHandler.AssignDeliveryDriver)
+
 		authorized.POST("/transactions/:orderId/release", transactionHandler.ReleaseFunds)
 		authorized.POST("/transactions/:orderId/cancel", transactionHandler.CancelTransaction)
 		authorized.GET("/transactions/:orderId", transactionHandler.GetTransaction)
