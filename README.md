@@ -132,12 +132,29 @@ the other services via configuration).
 Every service reads from environment variables. See `.env.example` for the full list and
 `k8s/services/configmap.yaml` for the K8s mapping. Highlights:
 
-- `JWT_SECRET` (≥ 32 bytes): shared between order-management, payment-gateway, chat-integration.
-  Used for HS256 JWT verification.
+- `JWT_SECRET` (≥ 32 bytes): **dev fallback only.** HS256 dev tokens are still accepted by
+  payment-gateway's `AuthMiddleware` and dashride's `security.go`. Production uses the
+  BASST-issued RS256 path documented in [BASST Integration](#basst-integration-phase-1--dual-write).
 - `HMAC_SECRET` / `QR_HMAC_SECRET`: shared between payment-gateway and qr-code-service.
   Used to sign QR payloads.
 - `WHATSAPP_*`, `TWILIO_*`, `SENDGRID_*`: provider credentials; leave empty to keep the
   mock fallbacks active.
+
+### BASST Phase-1 env contract (`BASST_ENABLED=true` required for dual-write to be active)
+
+| Variable | Used by | Default | Meaning |
+| --- | --- | --- | --- |
+| `BASST_ENABLED` | all services | `false` | When `true`, every money-moving call mirrors to BASST as an additional HTTP round-trip. Local ledgers remain authoritative in Phase 1. |
+| `BASST_BASE_URL` | all services | `http://localhost:8080` | The BASST API server. In production point this at the deployed cluster (e.g. `https://basst.example.com`). |
+| `BASST_CLIENT_ID` | all services | unset | OAuth2 client_credentials `client_id` issued by BASST's developer console. |
+| `BASST_CLIENT_SECRET` | all services | unset | OAuth2 client_credentials `client_secret` (shown once at console app creation). |
+
+When `BASST_ENABLED=false` the dual-write adapter is constructed with `inner = nil`; every
+Mirror call short-circuits to a no-op and the local ledger continues unchanged. Leaving the env
+vars unset lets a developer run the platform end-to-end against a locally running `basst-api`
+without any registered vendor app — first start the BASST stack (`docker compose up`), then
+register grabit and dashride in the developer console at `/dashboard/apps`, copy the resulting
+client credentials into each vendor's env, and `BASST_ENABLED=true` to flip the mirror live.
 
 ## Testing
 
@@ -229,6 +246,47 @@ the full audit):
   rewritten README with corrected architecture diagram and topic matrix.
 
 ---
+
+## BASST Integration (Phase 1 — dual-write)
+
+Grabit is migrating from running its own Postgres ledger to delegating every money-movement to
+[BASST](https://github.com/giant-MLA/basst). Phase 1 keeps the local ledger authoritative
+while every reserve / capture / void is mirrored to `basst.wallet_holds` as a canonical
+audit trail. Phase 2 (gated on 7 days of zero drift) flips authority.
+
+### Vendored SDK
+
+| Path | Vendors use |
+| --- | --- |
+| `basst-sdk/go/` | Go services: `payment-gateway-service`, future additions |
+| `basst-sdk-java/` | Java/Spring Boot: `order-management-service` (Spring Security filter + Feign replacement) |
+
+Each `go.mod` and `pom.xml` references the SDK via a `replace` / `basst-local` repository pointing at the vendored tree so the build resolves without publishing to a registry.
+
+### Money-mirrored call sites
+
+| Service | Phase-1 mirror | File |
+| --- | --- | --- |
+| `order-management-service.OrderService.createOrder` | `BasstBridge.mirrorAuthorize(hold with MERCHANT + PLATFORM splits)` | `…/service/OrderService.java` |
+| `order-management-service.OrderService.completeOrder` | `BasstBridge.mirrorCapture(holdId)` on the row carrying `transactionId.startsWith("basst_")` | same |
+| `order-management-service.OrderService.refundOrder` | `BasstBridge.mirrorVoid(holdId)` | same |
+| `order-management-service.PackageService.createPackage` | `mirrorAuthorize` with DRIVER + MERCHANT + PLATFORM splits | `…/service/PackageService.java` |
+| `order-management-service.PackageService.scanDelivery` | `mirrorCapture` on `basst_*` row | same |
+| `order-management-service.PackageService.cancel` | `mirrorVoid` | same |
+| `payment-gateway-service` Go side | `internal/basst/integration.go` exposes `MirrorAuthorize / MirrorCapture / MirrorVoid / MirrorReserveDelivery` and an opt-in `main.go` adapter | `internal/basst/integration.go` |
+
+Each mirror call uses `Idempotency-Key` derived from the local order/package id, so the BASST
+24h dedup catches retries safely. Mirror failures are logged and **never** fail the local op.
+
+### JWT verification
+
+The dev-mode HS256 path in `payment-gateway-service/middleware/security.go` is retained for
+backwards compat but **replaced** by `middleware/basst_auth.go` when BASST is configured.
+`order-management-service` adds `security/BasstJwtAuthFilter` (`OncePerRequestFilter`) that
+calls `basst.identity().verifyBearer(bearer)` against BASST's JWKS and stamps the
+`SecurityContextHolder` with `UsernamePasswordAuthenticationToken(sub, roles)`.
+
+Production: deploy `BASST_ENABLED=true` + `BASST_BASE_URL` + `BASST_CLIENT_ID` + `BASST_CLIENT_SECRET`. Tokens issued by `/oidc/token` for each vendor are verified against `/oidc/.well-known/jwks.json`. The dev-mode HS256 bypass is no longer reachable.
 
 **Note**: This is a demo/development platform. For production, swap to a real OIDC IdP,
 externalise all secrets to a vault, enforce network policies, and add comprehensive

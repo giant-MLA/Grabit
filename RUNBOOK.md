@@ -87,6 +87,24 @@ kubectl exec -it $(kubectl get pod -l app=postgres -o name | head -1) -n default
 | `payment-gateway` returns 500 on reserve | QR service down                                        | Check `qr-code-service` pod, /health endpoint          |
 | Wallet balance drift                   | Legacy `float64` row from old deploys                  | Migrate to decimal DB column                          |
 | Notification never fires               | Was publishing to `notification-events` (now `order-events`) | Order events now bridge via OrderEventNotifier    |
+| `Invalid token` after flipping `BASST_ENABLED=true` | Service still serving the dev HS256 verifier               | Restart after the ENV is read on boot. `middleware/security.go` falls back to dev mode when `BASST_ENABLED=false`, not the other way around |
+| Mirrored hold mismatches the local row | Dual-write drift (Phase 1 expected < 0.01 TZS per 24h) | `kubectl logs ... \| grep "basst dual-write"`; check `BASST_BASE_URL` reachability + clock skew; emergency: set `BASST_ENABLED=false` and run `notifications/payment-gateway` in local-only mode |
+| `401 Unauthorized` on every API call with no token | Spring Security dev profile bypass not active          | Start with `-Dspring.profiles.active=dev` or set `BASST_ENABLED=true` with valid vendor credentials; dev `permitAll()` only fires when both are absent |
+
+### BASST dual-write failure modes
+
+The Phase-1 mirror is **best-effort, never blocking**. If `BASST_ENABLED=true` and the BASST
+API is unreachable, every `Mirror*` call returns silently after a 5 s timeout. Symptom of a
+leak is a steady rise in `basst_outbox_pending` lag (visible via `basst-expire` + `basst-outbox`
+Prometheus metrics — exported on every binary's `/metrics`). When lag crosses 60 s:
+
+1. Check `basst-api` /healthz first.
+2. Inspect `kubernetes logs deployment/basst-api` for `closed` Postgres pool errors.
+3. If the issue is a stale Postgres connection: restart `basst-api` + `basst-outbox` together
+   (outbox needs the same DB connections).
+4. If lag persists past 5 min, kill the mirror path entirely by setting
+   `BASST_ENABLED=false` on the vendor service(s). Local ledgers continue to settle, BASST is
+   simply out of sync until you can backfill manually.
 
 ## Topics & contracts
 
@@ -98,10 +116,16 @@ kubectl exec -it $(kubectl get pod -l app=postgres -o name | head -1) -n default
 
 ## Security model
 
-- **Auth**: HS256 JWT issued by `/auth/dev-token` (dev/test profile only); production
-  should integrate an OIDC IdP. Tokens carry `sub` and `roles` claims.
-- **Service-to-service**: payment-gateway and chat-integration share `JWT_SECRET` for
-  JWT verification. The HMAC shared with QR (`HMAC_SECRET`) is independent.
+- **Auth (Phase 1)**: BASST-issued RS256 JWTs (preferred). Dev profile still mints HS256
+  tokens via `/auth/dev-token` and accepts them — both payment-gateway's `BasstAuthMiddleware`
+  and order-management's `BasstJwtAuthFilter` use the SDK's `identity.verifyBearer()` against
+  `/oidc/.well-known/jwks.json` when `BASST_ENABLED=true`. Tokens carry `sub`, `aud`, `scope`,
+  `basst_tier`. `kid` is mandatory in the JWT header; the JWKS cache refreshes every 10 min
+  and on unknown `kid`.
+- **Service-to-service (Phase 1)**: payment-gateway uses client_credentials JWTs issued by
+  BASST (same env contract: `BASST_CLIENT_ID` + `BASST_CLIENT_SECRET`). chat-integration and
+  notification-service keep their HS256 dev secrets until Phase 2 — at that point the Phase-1
+  mirror writes become authoritative and the local ledgers are torn down.
 - **Network**: All inside-cluster service-to-service calls run on private ports via
   ClusterIP services; only Nginx is publicly exposed.
 - **DB**: PostgreSQL with SCRAM-SHA-256; passwords must be rotated by replacing the
