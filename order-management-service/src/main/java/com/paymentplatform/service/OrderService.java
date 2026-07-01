@@ -68,7 +68,6 @@ public class OrderService {
      */
     @Autowired(required = false)
     private com.paymentplatform.config.BasstBridge basstBridge;
-    private final Tracer tracer;
     private final ProductRepository productRepository;
     private final OrderItemRepository orderItemRepository;
     private final IdempotencyService idempotencyService;
@@ -424,7 +423,8 @@ public class OrderService {
         if (basstBridge != null) {
             try {
                 PaymentTransaction reserved = paymentTransactionRepository
-                        .findByOrderIdAndStatus(order.getOrderId(), "RESERVED");
+                        .findFirstByOrderIdOrderByCreatedAtDesc(order.getOrderId());
+                if (reserved != null && !"RESERVED".equals(reserved.getStatus())) reserved = null;
                 if (reserved != null && reserved.getTransactionId() != null
                         && reserved.getTransactionId().startsWith("basst_")) {
                     basstBridge.mirrorCapture(reserved.getTransactionId(), null,
@@ -521,7 +521,8 @@ public class OrderService {
         if (basstBridge != null) {
             try {
                 PaymentTransaction reserved = paymentTransactionRepository
-                        .findByOrderIdAndStatus(order.getOrderId(), "RESERVED");
+                        .findFirstByOrderIdOrderByCreatedAtDesc(order.getOrderId());
+                if (reserved != null && !"RESERVED".equals(reserved.getStatus())) reserved = null;
                 if (reserved != null && reserved.getTransactionId() != null
                         && reserved.getTransactionId().startsWith("basst_")) {
                     basstBridge.mirrorVoid(reserved.getTransactionId(), refundReason,

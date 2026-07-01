@@ -32,7 +32,7 @@
         <spring-cloud.version>2025.0.0</spring-cloud.version>
         <testcontainers.version>1.19.1</testcontainers.version>
         <mapstruct.version>1.5.5.Final</mapstruct.version>
-        <lombok.version>1.18.30</lombok.version>
+        <lombok.version>1.18.34</lombok.version>
         
         <!-- Plugin versions -->
         <flyway.version>11.3.4</flyway.version>
