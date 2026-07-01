@@ -6,6 +6,7 @@ import com.google.zxing.client.j2se.MatrixToImageWriter;
 import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 
+import com.basst.sdk.Models;
 import com.paymentplatform.config.KafkaConfig;
 import com.paymentplatform.domain.event.OrderEvent;
 import com.paymentplatform.domain.exception.InvalidOrderStateException;
@@ -60,6 +61,9 @@ import java.util.stream.Collectors;
 public class PackageService {
 
     private static final Logger logger = LoggerFactory.getLogger(PackageService.class);
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.paymentplatform.config.BasstBridge basstBridge;
 
     private final PackageRepository packageRepository;
     private final PackageStatusHistoryRepository statusHistoryRepository;
@@ -174,6 +178,47 @@ public class PackageService {
         reserveTx.setCurrencyCode(order.getCurrencyCode());
         reserveTx.setStatus("RESERVED");
         paymentTransactionRepository.save(reserveTx);
+
+        // Phase 1 dual-write: mirror the package escrow reserve to BASST
+        // with DRIVER / MERCHANT / PLATFORM splits. On success the local
+        // transaction row's transactionId gets a "basst_<hold_id>" prefix
+        // so the downstream scanDelivery / cancel mirror calls match.
+        // Best-effort: BASST outage leaves the local UUID in place.
+        if (basstBridge != null) {
+            try {
+                String currency = order.getCurrencyCode();
+                java.util.List<Models.Split> splits = new java.util.ArrayList<>();
+                BigDecimal declared = Optional.ofNullable(request.getDeclaredValue()).orElse(BigDecimal.ZERO);
+                BigDecimal delivery = Optional.ofNullable(request.getDeliveryCost()).orElse(BigDecimal.ZERO);
+                BigDecimal fee = Optional.ofNullable(request.getTransactionFee()).orElse(BigDecimal.ZERO);
+                String driverId = request.getDriverUserId() != null ? request.getDriverUserId() : "00000000-0000-0000-0000-0000000000dd";
+                if (declared.signum() > 0) {
+                    splits.add(new Models.Split(request.getSenderUserId(), declared.toPlainString(), "MERCHANT", null));
+                }
+                if (delivery.signum() > 0) {
+                    splits.add(new Models.Split(driverId, delivery.toPlainString(), "DRIVER", null));
+                }
+                if (fee.signum() > 0) {
+                    splits.add(new Models.Split("00000000-0000-0000-0000-000000000001",
+                            fee.toPlainString(), "PLATFORM", null));
+                }
+                java.util.Map<String, Object> metadata = new java.util.HashMap<>();
+                metadata.put("order_id", orderId);
+                metadata.put("package_id", packageId);
+                metadata.put("phase", "1");
+                String holdId = basstBridge.mirrorAuthorize(
+                        request.getSenderUserId(),
+                        totalAmount.toPlainString(),
+                        currency,
+                        splits,
+                        "pkg-reserve-" + packageId,
+                        metadata);
+                if (holdId != null) {
+                    reserveTx.setTransactionId("basst_" + holdId);
+                    paymentTransactionRepository.save(reserveTx);
+                }
+            } catch (Exception ignored) { /* best-effort */ }
+        }
 
         order.setTransactionId(reserveTx.getTransactionId());
         order.setQrCodeData(paymentResponse.getQrCode());
@@ -433,6 +478,19 @@ public class PackageService {
                 order.getTransactionFee(),
                 OrderStatus.DELIVERED));
 
+        // Phase 1 dual-write: mirror the package capture into BASST.
+        // Reads the basst_<hold_id> the createPackage mirror stamped on
+        // this order's PaymentTransaction row. Falls through silently
+        // when BASST is unreachable or the local hold has a non-basst
+        // id (the legacy-from-Phase-3 case).
+        if (basstBridge != null && order.getTransactionId() != null
+                && order.getTransactionId().startsWith("basst_")) {
+            basstBridge.mirrorCapture(
+                    order.getTransactionId().substring("basst_".length()),
+                    null,
+                    "pkg-capture-" + packageId);
+        }
+
         return PackageResponse.from(pkg,
                 statusHistoryRepository.findByPackageIdOrderByChangedAtDesc(packageId));
     }
@@ -475,6 +533,16 @@ public class PackageService {
                     order.getAmount(),
                     order.getTransactionFee(),
                     OrderStatus.CANCELLED));
+        }
+
+        // Phase 1 dual-write: mirror the package cancel into BASST.
+        if (basstBridge != null && order != null
+                && order.getTransactionId() != null
+                && order.getTransactionId().startsWith("basst_")) {
+            basstBridge.mirrorVoid(
+                    order.getTransactionId().substring("basst_".length()),
+                    reason != null ? reason : "package cancelled",
+                    "pkg-void-" + packageId);
         }
 
         return PackageResponse.from(pkg,
